@@ -280,3 +280,116 @@ async def test_judge_uses_the_given_evidence_budget():
     assert "evidence is partial" in small.prompts[0]
     assert "END-OF-OUTPUT-39" in large.prompts[0]
     assert "evidence is partial" not in large.prompts[0]
+
+
+# ---------------------------------------------------------------------------
+# compact model / agent spans
+# ---------------------------------------------------------------------------
+
+def _messages(*items):
+    return json.dumps([{"role": role, "parts": parts} for role, parts in items])
+
+
+def _llm_span(**attrs):
+    return {
+        "span_id": "llm00001", "trace_id": "e" * 32, "name": "chat my-model", "kind": "CLIENT", "status": "OK",
+        "attributes": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.request.model": "my-model",
+            "gen_ai.conversation.id": "conv-123",
+            "gen_ai.usage.input_tokens": 999,
+            "service.name": "agent-service",
+            "sdk.bookkeeping": "z" * 500,
+            **attrs,
+        },
+    }
+
+
+def test_llm_span_shows_output_first_and_drops_bookkeeping():
+    span = _llm_span(**{
+        "gen_ai.input.messages": _messages(
+            ("system", [{"type": "text", "content": "HISTORY-START " + "h" * 5000}]),
+            ("user", [{"type": "text", "content": "please list the files"}]),
+        ),
+        "gen_ai.output.messages": _messages(
+            ("assistant", [{"type": "text", "content": "Analysis: I will look at the tests."},
+                           {"type": "tool_call", "name": "bash", "arguments": {"cmd": "ls"}}]),
+        ),
+        "gen_ai.response.finish_reasons": ["tool_call"],
+    })
+    text = summarize_for_judge(select_spans([span]))
+    assert text.index("output: Analysis: I will look at the tests. [calls bash]") < text.index("input")
+    assert "last, user): please list the files" in text  # newest input message only
+    assert "HISTORY-START" not in text  # the repeated history is not
+    for junk in ("service.name", "sdk.bookkeeping", "conv-123", "input_tokens", '"gen_ai.request.model"'):
+        assert junk not in text
+    assert "finish_reasons" in text
+    assert len(text) < 600
+
+
+def test_llm_span_does_not_repeat_tool_results():
+    span = _llm_span(**{
+        "gen_ai.input.messages": _messages(
+            ("user", [{"type": "text", "content": "task"}]),
+            ("tool", [{"type": "tool_call_response", "response": "TOOL-OUTPUT " * 50}]),
+        ),
+        "gen_ai.output.messages": _messages(("assistant", [{"type": "text", "content": "done"}])),
+    })
+    text = summarize_for_judge(select_spans([span]))
+    assert "TOOL-OUTPUT" not in text
+    assert "ending with a tool result" in text
+
+
+def test_agent_span_shows_task_start_and_end():
+    task = "You are an agent. " + "boilerplate " * 200 + "THE TASK: port the program."
+    span = {
+        "span_id": "agent001", "trace_id": "e" * 32, "name": "invoke_agent helper", "kind": "INTERNAL",
+        "status": "OK",
+        "attributes": {
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": "helper",
+            "gen_ai.input.messages": _messages(("user", [{"type": "text", "content": task}])),
+            "gen_ai.output.messages": _messages(("assistant", [{"type": "text", "content": "All tests pass."}])),
+            "service.name": "agent-service",
+        },
+    }
+    text = summarize_for_judge(select_spans([span]))
+    assert "[AGENT invoke_agent helper]" in text
+    assert "output: All tests pass." in text
+    assert "You are an agent." in text and "THE TASK: port the program." in text
+    assert "chars omitted" in text
+    assert "service.name" not in text and '"gen_ai.agent.name"' not in text
+
+
+def test_plain_text_genai_messages_and_error_fields():
+    span = _llm_span(**{"gen_ai.input.messages": "user prompt", "gen_ai.output.messages": "the answer",
+                        "error.type": "RateLimit"})
+    text = summarize_for_judge(select_spans([span]))
+    assert "output: the answer" in text
+    assert "user prompt" in text
+    assert '"error.type": "RateLimit"' in text
+
+
+def test_non_genai_spans_keep_every_attribute():
+    span = {"span_id": "x" * 16, "trace_id": "e" * 32, "name": "chat", "kind": "LLM", "status": "OK",
+            "attributes": {"llm.input_messages": "hello", "custom.flag": "kept"}}
+    text = summarize_for_judge(select_spans([span]))
+    assert '"custom.flag": "kept"' in text
+
+
+def test_compact_model_spans_let_reasoning_fit_next_to_tool_calls():
+    # 8 turns x 4 tool calls; every model call's reasoning fits in the budget
+    # (rendered whole, the 8 model calls alone would take 16k of it).
+    spans = _agent_run(n_turns=8)
+    for span in spans:
+        if span["span_id"].startswith("chat"):
+            span["attributes"]["gen_ai.output.messages"] = _messages(
+                ("assistant", [{"type": "text", "content": f"Analysis for {span['span_id']}: " + "r" * 200}]))
+            # The history (repeated on every call) ends with the last tool result.
+            span["attributes"]["gen_ai.input.messages"] = _messages(
+                ("user", [{"type": "text", "content": "h" * 8000}]),
+                ("tool", [{"type": "tool_call_response", "response": "o" * 3000}]))
+    result = select_spans(spans, token_budget=DEFAULT_JUDGE_EVIDENCE_BUDGET)
+    assert not result.elided
+    text = summarize_for_judge(result)
+    assert "Analysis for chat0007" in text

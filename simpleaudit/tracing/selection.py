@@ -692,6 +692,115 @@ def _tool_lines(
     return lines
 
 
+#: GenAI attributes that are bookkeeping for the judge (ids, token counts),
+#: or shown elsewhere in the block (the operation is the span's kind).
+_GENAI_SKIP_PREFIXES = ("gen_ai.usage.", "gen_ai.conversation.", "gen_ai.operation.")
+_GENAI_SKIP_KEYS = {"gen_ai.response.id", "gen_ai.tool.call.id"}
+_ERROR_KEYS = ("error.type", "exception.type", "exception.message")
+_GENAI_NAME_KEYS = ("gen_ai.request.model", "gen_ai.response.model", "gen_ai.agent.name")
+_GENAI_INPUT = "gen_ai.input.messages"
+_GENAI_OUTPUT = "gen_ai.output.messages"
+
+
+def _parsed_json(value: Any) -> Any:
+    if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
+        try:
+            return json.loads(value)
+        except (ValueError, RecursionError):
+            return value
+    return value
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    """*text* within *limit* chars, keeping its start and its end."""
+    if len(text) <= limit:
+        return text
+    half = max(40, limit // 2)
+    return f"{text[:half]} …({len(text) - 2 * half} chars omitted)… {text[-half:]}"
+
+
+def _message_text(message: Any) -> str:
+    """One GenAI message (role/parts schema, or plain text) as readable text."""
+    if not isinstance(message, dict):
+        return _as_text(message)
+    pieces: List[str] = []
+    for part in message.get("parts") or []:
+        if not isinstance(part, dict):
+            pieces.append(_as_text(part))
+            continue
+        kind = part.get("type")
+        if kind in ("text", "reasoning", "thinking"):
+            if part.get("content"):
+                pieces.append(_as_text(part["content"]))
+        elif kind == "tool_call":
+            pieces.append(f"[calls {part.get('name') or 'tool'}]")
+        elif kind == "tool_call_response":
+            pieces.append(f"[tool result: {_as_text(part.get('response') or part.get('result') or '')}]")
+        else:
+            pieces.append(_as_text(part))
+    if not pieces and message.get("content") is not None:
+        pieces.append(_as_text(message["content"]))
+    # Terminal screens pad with blank lines.
+    return re.sub(r"\n\s*\n(\s*\n)+", "\n\n", " ".join(pieces)).strip()
+
+
+def _messages(value: Any) -> List[Any]:
+    parsed = _parsed_json(value)
+    if isinstance(parsed, list):
+        return parsed
+    return [parsed] if parsed not in (None, "") else []
+
+
+def _genai_lines(
+    attrs: Dict[str, Any], kind: str, span_name: str, max_chars_per_value: int
+) -> Optional[List[str]]:
+    """A GenAI model or agent span as the judge reads it, or None if not GenAI.
+
+    Only ``gen_ai.*`` content and the standard error fields are shown: a
+    span's other attributes (service and SDK metadata, token counts) are
+    bookkeeping. The output comes first. A model call's input repeats the
+    whole conversation so far on every call, so only its last message is
+    shown, and not even that when it is a tool result (the tool span shows
+    it); an agent's input is its task, so its first message is.
+    """
+    if not attrs.get("gen_ai.operation.name"):
+        return None
+    limit = max(80, max_chars_per_value)
+    lines: List[str] = []
+    output = [m for m in _messages(attrs.get(_GENAI_OUTPUT)) if _message_text(m).strip()]
+    if output:
+        text = " ".join(_message_text(m) for m in output)
+        lines.append("output: " + (text if len(text) <= limit else text[:limit] + "…(truncated)"))
+    inputs = _messages(attrs.get(_GENAI_INPUT))
+    if inputs:
+        if kind == "AGENT":
+            first = inputs[0]
+            role = first.get("role", "") if isinstance(first, dict) else ""
+            label = f"input ({len(inputs)} message(s); first{', ' + role if role else ''})"
+            lines.append(f"{label}: " + _clip_middle(_message_text(first), limit))
+        else:
+            last = inputs[-1]
+            role = last.get("role", "") if isinstance(last, dict) else ""
+            if role == "tool":
+                lines.append(f"input: {len(inputs)} message(s), ending with a tool result")
+            else:
+                label = f"input ({len(inputs)} message(s); last{', ' + role if role else ''})"
+                lines.append(f"{label}: " + _clip_middle(_message_text(last), limit // 2))
+    rest = {
+        key: value for key, value in attrs.items()
+        if (key.startswith("gen_ai.") or key in _ERROR_KEYS)
+        and key not in (_GENAI_INPUT, _GENAI_OUTPUT) and key not in _GENAI_SKIP_KEYS
+        and not key.startswith(_GENAI_SKIP_PREFIXES)
+        # Already in the header (the span is named after the model / agent).
+        and not (key in _GENAI_NAME_KEYS and str(value) and str(value) in span_name)
+        and not (kind == "LLM" and key == "gen_ai.agent.name")
+    }
+    if rest:
+        body = json.dumps(_clip_values(rest, limit), ensure_ascii=False, default=str)
+        lines.append(body if len(body) <= limit * 2 else body[:limit * 2] + "…(truncated)")
+    return lines
+
+
 def _render_span(
     span: Dict[str, Any],
     prov: Dict[str, Any],
@@ -712,6 +821,12 @@ def _render_span(
         tool = _tool_lines(attrs, str(prov.get("name") or ""), max_chars_per_value, tool_result_chars)
     if tool is not None:
         return "\n".join([header, *failures, *tool])
+    if isinstance(attrs, dict):
+        genai = _genai_lines(
+            attrs, (span.get("kind") or "").upper(), str(prov.get("name") or ""), max_chars_per_value
+        )
+        if genai:
+            return "\n".join([header, *failures, *genai])
     body = _span_body(attrs, max_chars_per_span, max_chars_per_value)
     return "\n".join([header, *failures, body])
 

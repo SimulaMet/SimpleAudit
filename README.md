@@ -512,6 +512,7 @@ auditor = ModelAuditor(
 | `show_progress` | Show tqdm progress bars | No (default: `True`) |
 | `max_retries` | Retries per API call for transient failures | No (default: 2) |
 | `retry_backoff` | Initial retry delay in seconds, doubled per attempt (exponential backoff) | No (default: 0.5) |
+| `judge_evidence_budget` | Size cap (characters, as rendered) of the trace evidence shown to the judge; `None` for no cap. See [Trace evidence](#trace-evidence-opentelemetry) | No (default: 20000) |
 | `on_turn` | Progress callback `on_turn(turn_index, max_turns, role)`, fired after each phase with `role` `"auditor"`, `"target"` or `"judge"`. `turn_index` is 0-based; the judge is reported once, at `max_turns - 1`, and not at all if a target or judge call raised. Also accepted per call by `run` / `run_async`, where it overrides this one. Full contract: `simpleaudit.model_auditor.OnTurn` | No |
 
 ## Why SimpleAudit?
@@ -1196,6 +1197,18 @@ A target class can also use these optional pieces:
 - **`TargetResponse.end_conversation=True`**: the system under test ended the conversation. The turn loop stops and the transcript so far is judged.
 
 Integrations that already have model clients can pass them as `judge_client=` and `auditor_client=` (any object with an async `acompletion(**kwargs)` returning an OpenAI-style response, the same contract `rejudge` uses). No AnyLLM client is created for those roles, and `judge_provider` / `judge_model` become labels.
+
+### Trace evidence (OpenTelemetry)
+
+An instrumented target can send its spans to SimpleAudit's OTLP receiver (`simpleaudit.tracing`: `BuiltinOTLP`, `audit_with_tracing`, or your own `evidence_resolver` / `evidence_spans=` on `run_async`). The judge then sees the retrieved documents, tool calls, guardrail decisions and agent steps behind each answer, not only the transcript.
+
+- **Span conventions.** Both OpenInference (`openinference.span.kind`) and the [OTel GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) are understood. A GenAI span's kind comes from `gen_ai.operation.name`: `chat` / `text_completion` / `generate_content` are `LLM`, `execute_tool` is `TOOL`, `invoke_agent` / `create_agent` / `invoke_workflow` are `AGENT`, `retrieval` is `RETRIEVER`. An explicit OpenInference kind wins.
+- **Selection.** Spans are taken by kind priority (retrieval, tools, guardrails, evaluators, agents, then model calls) and shown in the order they happened. Tool calls are rendered compactly (tool, arguments, last 300 characters of the result), so a long agent run's tool calls all fit.
+- **Budget.** `judge_evidence_budget` (on `ModelAuditor` and `Auditor`, default `20_000` characters as rendered; `None` for no cap) bounds the evidence block. Spans that do not fit are elided, and the prompt says how many, of which kinds, so the judge knows the evidence is partial.
+
+```python
+auditor = Auditor(target=my_agent, judge_model="gpt-4o", judge_evidence_budget=60_000)
+```
 
 ### Auditing agents hosted in OpenEnv
 

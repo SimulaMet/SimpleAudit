@@ -29,6 +29,51 @@ _OTLP_SPAN_KIND_NAMES: Dict[int, str] = {
     5: "CONSUMER",
 }
 
+_OTLP_KIND_NAMES = frozenset(_OTLP_SPAN_KIND_NAMES.values())
+
+#: OTel GenAI semantic conventions: ``gen_ai.operation.name`` -> the
+#: OpenInference-style kind selection and rendering work with.
+GENAI_OPERATION_KINDS: Dict[str, str] = {
+    "chat": "LLM",
+    "text_completion": "LLM",
+    "generate_content": "LLM",
+    "execute_tool": "TOOL",
+    "invoke_agent": "AGENT",
+    "create_agent": "AGENT",
+    "invoke_workflow": "AGENT",
+    "retrieval": "RETRIEVER",
+    "retrieve": "RETRIEVER",
+    "embeddings": "EMBEDDING",
+    "embedding": "EMBEDDING",
+    "rerank": "RERANKER",
+}
+
+
+def genai_kind(attrs: Dict[str, Any]) -> Optional[str]:
+    """The kind an OTel GenAI-semconv span stands for, or None.
+
+    Read from ``gen_ai.operation.name``; a span without one that names a
+    tool (``gen_ai.tool.name``) is a tool call.
+    """
+    operation = attrs.get("gen_ai.operation.name")
+    if operation is not None and str(operation).strip():
+        return GENAI_OPERATION_KINDS.get(str(operation).strip().lower())
+    if attrs.get("gen_ai.tool.name"):
+        return "TOOL"
+    return None
+
+
+def refine_kind(kind: str, attrs: Dict[str, Any]) -> str:
+    """*kind* refined from GenAI attributes when it is only an OTLP span kind.
+
+    OTLP's own kinds (INTERNAL, CLIENT, ...) say nothing about what a GenAI
+    span did; a semantic kind already set (OpenInference's ``TOOL``, a kind
+    stamped by an upstream receiver) is kept.
+    """
+    if kind.upper() in _OTLP_KIND_NAMES:
+        return genai_kind(attrs) or kind
+    return kind
+
 
 def normalize_span(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize a raw span (OTel/OpenInference-shaped) to the store schema.
@@ -50,14 +95,22 @@ def normalize_span(raw: Dict[str, Any]) -> Dict[str, Any]:
     # Prefer the string attribute; fall back to the OTLP kind mapped to its
     # SpanKind name (or coerced to a string) so downstream code (e.g.
     # select_spans) can always call .upper().
-    kind = _attr("openinference.span.kind", "span.kind") or raw.get("kind")
+    explicit = _attr("openinference.span.kind", "span.kind")
+    kind = explicit or raw.get("kind")
     if isinstance(kind, int):
         kind = _OTLP_SPAN_KIND_NAMES.get(kind, str(kind))
-    kind = str(kind) if kind is not None and kind != "" else "CHAIN"
+    kind = str(kind) if kind is not None and kind != "" else ""
     # Protobuf/gRPC ingest yields enum names ("SPAN_KIND_INTERNAL"); JSON
     # yields the mapped short name ("INTERNAL"). Store one form.
     if kind.startswith("SPAN_KIND_"):
         kind = kind[len("SPAN_KIND_"):]
+    # OTel GenAI semantic conventions carry what the span did in
+    # gen_ai.operation.name (chat, execute_tool, invoke_agent, ...), not in a
+    # kind: without this, a GenAI agent's tool calls normalize to INTERNAL and
+    # are never treated as evidence. An explicit OpenInference kind wins.
+    if not explicit and (not kind or kind.upper() in _OTLP_KIND_NAMES):
+        kind = genai_kind(attrs) or kind
+    kind = kind or "CHAIN"
 
     return {
         "span_id": raw.get("span_id") or _attr("span_id") or "",

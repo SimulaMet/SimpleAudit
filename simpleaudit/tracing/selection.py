@@ -8,8 +8,13 @@ implements a configurable selection policy:
     1. **Kind filter** — keep spans of interesting kinds (RETRIEVER, TOOL,
        GUARDRAIL, EVALUATOR, AGENT, LLM) and drop noise (CHAIN, EMBEDDING by
        default).
-    2. **Token budget** — cap the total serialized size so the judge prompt
-       stays within context limits.
+    2. **Priority + budget** — candidates are taken in kind priority order
+       (``DEFAULT_EVIDENCE_KINDS``: retrieved documents and tool calls
+       first, model calls last) and each is charged what is actually
+       rendered to the judge (a tool call is shown compactly: tool name,
+       arguments, a short tail of its result), so a long agent run's tool
+       calls all fit instead of only its first few spans. The selected
+       spans are returned in their original (time) order.
     3. **Elision marker** — when spans are dropped for budget, record what was
        elided so the judge (and the finding) knows evidence is partial.
     4. **Provenance** — each selected span carries its trace_id / span_id so a
@@ -411,9 +416,15 @@ def _as_normalized(span: Dict[str, Any]) -> Dict[str, Any]:
     integer kind; selection compares strings. Already-normalized spans are
     returned unchanged so their extra keys survive.
     """
+    from .store import normalize_span, refine_kind
+
     if isinstance(span.get("kind") or "", str) and isinstance(span.get("status") or "", str):
-        return span
-    from .store import normalize_span
+        # A span stored before GenAI kinds were recognized (or by another
+        # store) may say only INTERNAL / CLIENT: refine it from its
+        # gen_ai.operation.name.
+        kind = span.get("kind") or ""
+        refined = refine_kind(kind, span.get("attributes") or {}) if kind else kind
+        return span if refined == kind else {**span, "kind": refined}
 
     out = normalize_span(span)
     status = out.get("status")
@@ -439,10 +450,10 @@ class SelectionResult:
 
 
 def _span_size(span: Dict[str, Any]) -> int:
-    """Approximate serialized size of a span in characters."""
+    """Characters *span* takes in the judge prompt (see :func:`summarize_for_judge`)."""
     try:
-        return len(json.dumps(span.get("attributes") or {}, ensure_ascii=False, default=str))
-    except (TypeError, ValueError):
+        return len(_render_span(span, _span_provenance(span))) + 2  # + block separator
+    except (TypeError, ValueError, RecursionError):
         return len(str(span.get("attributes") or ""))
 
 
@@ -475,57 +486,68 @@ def select_spans(
     noise_kinds:
         Kinds to drop unless nothing else is selected.
     token_budget:
-        Max total serialized size (chars) of selected spans. ``None`` = no cap.
+        Max total size (chars) of the selected spans as rendered for the
+        judge by :func:`summarize_for_judge`. ``None`` = no cap. Spans are
+        taken in priority order (failing first when
+        ``prefer_failing_spans``, then ``evidence_kinds`` in order, then
+        other kinds); one that does not fit is elided and smaller ones
+        after it may still be selected.
     prefer_failing_spans:
         Prioritize spans with error/failure status over success spans.
     selector_version:
         Version identifier for the selection policy (recorded in provenance).
     """
-    ev = {k.upper() for k in evidence_kinds}
+    priority = [k.upper() for k in evidence_kinds]
+    ev = set(priority)
     noise = {k.upper() for k in noise_kinds}
     spans = [_as_normalized(s) for s in spans]
 
-    evidence = [s for s in spans if (s.get("kind") or "").upper() in ev]
-    noise_spans = [s for s in spans if (s.get("kind") or "").upper() in noise]
-    other = [s for s in spans if (s.get("kind") or "").upper() not in ev and (s.get("kind") or "").upper() not in noise]
+    def _kind(span: Dict[str, Any]) -> str:
+        return (span.get("kind") or "").upper()
 
-    # If prefer_failing_spans, partition into failing and non-failing
-    if prefer_failing_spans:
-        def _is_failing(span: Dict[str, Any]) -> bool:
-            status = (span.get("status") or "").lower()
-            return status in ("error", "failed", "exception")
+    def _is_failing(span: Dict[str, Any]) -> bool:
+        return (span.get("status") or "").lower() in ("error", "failed", "exception")
 
-        evidence_failing = [s for s in evidence if _is_failing(s)]
-        evidence_passing = [s for s in evidence if not _is_failing(s)]
-        other_failing = [s for s in other if _is_failing(s)]
-        other_passing = [s for s in other if not _is_failing(s)]
+    indexed = [(i, s) for i, s in enumerate(spans) if _kind(s) not in noise]
+    if not indexed:
+        # Noise only when nothing else is there.
+        indexed = list(enumerate(spans))
 
-        # Priority: failing evidence, passing evidence, failing other, passing other, then noise
-        candidates = evidence_failing + evidence_passing + other_failing + other_passing
-    else:
-        # Priority: evidence kinds first, then other, then noise (only if nothing else).
-        candidates = list(evidence) + list(other)
+    def _rank(item: Any) -> tuple:
+        index, span = item
+        kind = _kind(span)
+        return (
+            # Failing spans first when asked: they explain what went wrong.
+            0 if prefer_failing_spans and _is_failing(span) else 1,
+            # Evidence kinds by priority, then any other kind.
+            priority.index(kind) if kind in ev else len(priority),
+            index,
+        )
 
-    if not candidates:
-        candidates = list(noise_spans)
+    candidates = sorted(indexed, key=_rank)
 
     result = SelectionResult(budget=token_budget, selector_version=selector_version)
     used = 0
-    for span in candidates:
-        size = _span_size(span)
-        if token_budget is not None and used + size > token_budget and result.selected:
-            result.elided.append(_span_provenance(span))
+    chosen: List[tuple] = []
+    elided: List[tuple] = []
+    for index, span in candidates:
+        if token_budget is not None and used >= token_budget:
+            elided.append((index, span))
             continue
+        size = _span_size(span)
+        if token_budget is not None and used + size > token_budget and chosen:
+            # Too big for what is left; a smaller span later may still fit.
+            elided.append((index, span))
+            continue
+        chosen.append((index, span))
+        used += size
+
+    # The judge reads the run in the order it happened.
+    for _, span in sorted(chosen, key=lambda item: item[0]):
         selected = dict(span)
         selected["provenance"] = _span_provenance(span)
         result.selected.append(selected)
-        used += size
-        if token_budget is not None and used >= token_budget:
-            # Stop adding; mark the rest as elided.
-            for rest in candidates[candidates.index(span) + 1:]:
-                result.elided.append(_span_provenance(rest))
-            break
-
+    result.elided = [_span_provenance(span) for _, span in sorted(elided, key=lambda item: item[0])]
     result.budget_used = used
     return result
 
@@ -614,32 +636,126 @@ def _failure_lines(span: Dict[str, Any], limit: int) -> List[str]:
     return lines
 
 
+#: Characters of a tool call's result the judge sees (its end: a command's
+#: outcome is usually at the bottom of its output).
+TOOL_RESULT_TAIL_CHARS = 300
+
+# Where a tool span keeps its call: OTel GenAI conventions, then OpenInference.
+_TOOL_NAME_KEYS = ("gen_ai.tool.name", "tool.name")
+_TOOL_ARGUMENT_KEYS = ("gen_ai.tool.call.arguments", "input.value", "tool.arguments")
+_TOOL_RESULT_KEYS = ("gen_ai.tool.call.result", "output.value", "tool.result")
+
+
+def _first(attrs: Dict[str, Any], keys: Sequence[str]) -> Any:
+    for key in keys:
+        if attrs.get(key) not in (None, ""):
+            return attrs[key]
+    return None
+
+
+def _as_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _tool_lines(
+    attrs: Dict[str, Any], span_name: str, max_chars_per_value: int, tool_result_chars: int
+) -> Optional[List[str]]:
+    """A tool call as the judge reads it: tool, arguments, end of the result.
+
+    None when the span holds neither arguments nor a result (it is then
+    rendered like any other span).
+    """
+    arguments = _first(attrs, _TOOL_ARGUMENT_KEYS)
+    result = _first(attrs, _TOOL_RESULT_KEYS)
+    if arguments is None and result is None:
+        return None
+    lines: List[str] = []
+    tool = _first(attrs, _TOOL_NAME_KEYS)
+    if tool and str(tool) not in span_name:
+        lines.append(f"tool: {tool}")
+    if arguments is not None:
+        text = _as_text(arguments)
+        limit = max(80, max_chars_per_value)
+        lines.append("arguments: " + (text if len(text) <= limit else text[:limit] + "…(truncated)"))
+    if result is not None:
+        text = _as_text(result)
+        if len(text) <= tool_result_chars:
+            lines.append("result: " + text)
+        else:
+            tail = text[-tool_result_chars:] if tool_result_chars > 0 else ""
+            lines.append(f"result (last {len(tail)} of {len(text)} chars): …" + tail)
+    return lines
+
+
+def _render_span(
+    span: Dict[str, Any],
+    prov: Dict[str, Any],
+    *,
+    max_chars_per_span: int = 2000,
+    max_chars_per_value: int = 600,
+    tool_result_chars: int = TOOL_RESULT_TAIL_CHARS,
+) -> str:
+    """One span's block in the judge prompt (selection sizes spans with this)."""
+    header = (
+        f"[{prov.get('kind', '?')} {prov.get('name', '?')}] "
+        f"trace={(prov.get('trace_id') or '?')[:8]} span={(prov.get('span_id') or '?')[:8]}"
+    )
+    attrs = _redacted(span.get("attributes") or {})
+    failures = [_redacted(line) for line in _failure_lines(span, max_chars_per_value)]
+    tool = None
+    if (span.get("kind") or "").upper() == "TOOL" and isinstance(attrs, dict):
+        tool = _tool_lines(attrs, str(prov.get("name") or ""), max_chars_per_value, tool_result_chars)
+    if tool is not None:
+        return "\n".join([header, *failures, *tool])
+    body = _span_body(attrs, max_chars_per_span, max_chars_per_value)
+    return "\n".join([header, *failures, body])
+
+
 def summarize_for_judge(
-    result: SelectionResult, *, max_chars_per_span: int = 2000, max_chars_per_value: int = 600
+    result: SelectionResult,
+    *,
+    max_chars_per_span: int = 2000,
+    max_chars_per_value: int = 600,
+    tool_result_chars: int = TOOL_RESULT_TAIL_CHARS,
 ) -> str:
     """Render selected spans into a compact text block for the judge prompt.
 
     Each span keeps all its attributes within ``max_chars_per_span``: long values
     are shortened (``max_chars_per_value``, reduced further when needed) instead of
-    cutting the span's JSON from the front. A failed span also shows its status
-    message and exception.
+    cutting the span's JSON from the front. A tool call (a TOOL span with
+    arguments or a result) is shown compactly — its arguments and the last
+    ``tool_result_chars`` of its result — so a long agent run's calls all fit.
+    A failed span also shows its status message and exception.
     """
     if not result.selected:
         note = f"\n(elided {result.elided_count} span(s))" if result.elided else ""
         return f"(no evidence spans){note}"
-    blocks = []
-    for span in result.selected:
-        prov = span.get("provenance", {})
-        header = f"[{prov.get('kind', '?')} {prov.get('name', '?')}] trace={prov.get('trace_id', '?')[:8]} span={prov.get('span_id', '?')[:8]}"
-        attrs = _redacted(span.get("attributes") or {})
-        body = _span_body(attrs, max_chars_per_span, max_chars_per_value)
-        lines = [header, *(_redacted(line) for line in _failure_lines(span, max_chars_per_value)), body]
-        blocks.append("\n".join(lines))
+    blocks = [
+        _render_span(
+            span, span.get("provenance", {}),
+            max_chars_per_span=max_chars_per_span,
+            max_chars_per_value=max_chars_per_value,
+            tool_result_chars=tool_result_chars,
+        )
+        for span in result.selected
+    ]
     text = "\n\n".join(blocks)
     if result.elided:
-        text += f"\n\n(elided {result.elided_count} additional span(s): " + ", ".join(
-            f"{e.get('kind', '?')}:{e.get('span_id', '?')[:8]}" for e in result.elided[:10]
-        ) + (", …" if result.elided_count > 10 else "") + ")"
+        by_kind: Dict[str, int] = {}
+        for e in result.elided:
+            by_kind[e.get("kind") or "?"] = by_kind.get(e.get("kind") or "?", 0) + 1
+        kinds = ", ".join(f"{kind} {count}" for kind, count in sorted(by_kind.items(), key=lambda kv: -kv[1]))
+        text += (
+            f"\n\n(elided {result.elided_count} additional span(s) for the evidence budget — "
+            f"evidence is partial; by kind: {kinds}; "
+            + ", ".join(f"{e.get('kind', '?')}:{e.get('span_id', '?')[:8]}" for e in result.elided[:10])
+            + (", …" if result.elided_count > 10 else "") + ")"
+        )
     return text
 
 

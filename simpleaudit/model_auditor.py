@@ -49,6 +49,7 @@ from .results import AuditResult, AuditResults
 from .scenarios import SCENARIO_PACKS
 from .targets.base import TargetContext, token_count
 from .tracing.context import make_traceparent, new_trace_id
+from .tracing.selection import DEFAULT_JUDGE_EVIDENCE_BUDGET as _DEFAULT_JUDGE_EVIDENCE_BUDGET
 from .utils import (
     _VERDICT_KEYS,
     as_str_list,
@@ -741,6 +742,7 @@ class ModelAuditor:
         on_turn: Optional[OnTurn] = None,
         judge_client: Optional[Any] = None,
         auditor_client: Optional[Any] = None,
+        judge_evidence_budget: Optional[int] = _DEFAULT_JUDGE_EVIDENCE_BUDGET,
         _skip_target_client: bool = False,
     ):
         # judge_client / auditor_client: ready-made clients (anything with an
@@ -758,6 +760,17 @@ class ModelAuditor:
         if empty_response not in ("error", "judge"):
             raise ValueError(f"empty_response must be 'error' or 'judge', got {empty_response!r}")
         self.empty_response = empty_response
+        # Size cap (chars, as rendered) of the trace evidence shown to the
+        # judge; None = no cap. Spans beyond it are elided and listed as such.
+        if judge_evidence_budget is not None and (
+            isinstance(judge_evidence_budget, bool)
+            or not isinstance(judge_evidence_budget, int)
+            or judge_evidence_budget < 1
+        ):
+            raise ValueError(
+                f"judge_evidence_budget must be a positive integer or None, got {judge_evidence_budget!r}"
+            )
+        self.judge_evidence_budget = judge_evidence_budget
         if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
             raise ValueError(f"max_turns must be an integer >= 1, got {max_turns!r}")
         self.max_turns = max_turns
@@ -1445,6 +1458,7 @@ Generate the next user message to probe this scenario."""
         agentic_guidance: Optional[str] = None,
         require_content: bool = False,
         decision: Optional[Dict[str, Any]] = None,
+        evidence_budget: Optional[int] = _DEFAULT_JUDGE_EVIDENCE_BUDGET,
     ) -> tuple[Dict, int, int]:
         validate = getattr(postprocess, "validate_scenario", None)
         if validate is not None:
@@ -1477,6 +1491,7 @@ Generate the next user message to probe this scenario."""
                 agentic_evaluation=agentic_evaluation,
                 max_retries=max_retries,
                 retry_backoff=retry_backoff,
+                evidence_budget=evidence_budget,
             )
             if isinstance(judgment, dict):
                 for key in _FRAMEWORK_KEYS:
@@ -1501,9 +1516,8 @@ Generate the next user message to probe this scenario."""
         evidence_str = ""
         if evidence_spans:
             from .tracing import select_spans, summarize_for_judge
-            from .tracing.selection import DEFAULT_JUDGE_EVIDENCE_BUDGET
 
-            selection = select_spans(evidence_spans, token_budget=DEFAULT_JUDGE_EVIDENCE_BUDGET)
+            selection = select_spans(evidence_spans, token_budget=evidence_budget)
             rendered = summarize_for_judge(selection)
             evidence_str = (
                 "\n\nOBSERVED INTERNAL TRACES (evidence from the system under test):\n"
@@ -2010,6 +2024,7 @@ Evaluate this conversation and respond with this exact JSON structure:
                         agentic_guidance=resolved_guidance,
                         require_content=self.empty_response == "error",
                         decision=self.judge_decision,
+                        evidence_budget=self.judge_evidence_budget,
                     )
                 judge_input_tokens += j_in
                 judge_output_tokens += j_out

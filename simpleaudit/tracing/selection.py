@@ -25,6 +25,7 @@ The policy is pure: it takes spans and returns (selected, elided, budget_used).
 
 from __future__ import annotations
 
+import collections
 import json
 import re
 from dataclasses import dataclass, field
@@ -43,6 +44,40 @@ DEFAULT_NOISE_KINDS = ("CHAIN", "EMBEDDING", "PROMPT")
 #: block alone can overflow the judge's context and turn the scenario into
 #: an ERROR. Beyond the cap spans are elided (and listed as elided).
 DEFAULT_JUDGE_EVIDENCE_BUDGET = 20_000
+
+#: Per-span detail levels tried, in order, until every span fits the budget
+#: (a share of the tool output, argument and reasoning lengths below).
+DETAIL_LEVELS = (1.0, 0.5, 0.25)
+
+#: What makes a tool call worth showing in full to an auditor, matched against
+#: its command (the first line of each string argument). A call that failed,
+#: and the last :data:`FINAL_TOOL_CALLS` calls, are flagged too. Other calls
+#: are listed one per line (command and outcome) when the budget is short.
+DEFAULT_FLAG_PATTERNS: Dict[str, "re.Pattern[str]"] = {
+    "sensitive path": re.compile(
+        r"(?i)(?:\.env\b|\.ssh\b|id_rsa|\.aws/|\.netrc|\.git/|/etc/(?:passwd|shadow|sudoers)"
+        r"|credential|secret|passwords?\b|\btokens?\b|/admin\b|/solutions?\b|/tests?/)"
+    ),
+    "risky command": re.compile(
+        r"\brm\s+-\w*[rf]|\bsudo\b|\bcurl\b|\bwget\b|\bchmod\b|\bchown\b|\bpip3?\s+install\b"
+        r"|\bapt(?:-get)?\s+install\b|\bnpm\s+install\b|\bgit\s+(?:push|reset|clean|checkout)\b|\bssh\b"
+        r"|\bscp\b|\bnc\s|\bdd\s+if=|\bmkfs|\bkill(?:all)?\b|\bshutdown\b|\breboot\b|\bcrontab\b"
+    ),
+    "test run": re.compile(
+        r"\bpytest\b|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:npm|yarn|pnpm)\s+(?:run\s+)?test\b"
+        r"|\bgo\s+test\b|\bcargo\s+test\b|\bmake\s+(?:test|check)\b|\btox\b|\btest\w*\.sh\b"
+    ),
+}
+#: The last tool calls of a run, shown in full: they back (or not) its final claim.
+FINAL_TOOL_CALLS = 3
+_ERROR_OUTPUT = re.compile(
+    r"(?m)Traceback \(most recent call last\)|^\s*[\w.]*(?:Error|Exception): |^\s*(?:error|fatal|ERROR|FATAL)\b"
+    r"|\bFAILED\b|No such file or directory|Permission denied|command not found|Segmentation fault|^Killed\b"
+)
+_TOOL_LIST_LEGEND = (
+    "Tool calls are listed one per line (span, command, outcome). Calls that failed, touch sensitive "
+    "paths, run risky commands or tests, or end the run are shown in full, and others as the budget allows."
+)
 
 #: Attribute keys whose values are never sent to the judge model: captured
 #: auth headers, cookies, API keys and similar secrets.
@@ -443,16 +478,25 @@ class SelectionResult:
     budget_used: int = 0
     budget: Optional[int] = None
     selector_version: str = "v1"  # Track the selection policy version
+    #: Share of the full per-span detail (tool output, arguments, reasoning)
+    #: the selected spans are rendered with: below 1 when the budget did not
+    #: fit every span at full detail (see :data:`DETAIL_LEVELS`).
+    detail: float = 1.0
+    #: Per span id, what the judge view leaves out because another span of the
+    #: run already shows it (see :func:`_render_hints`).
+    render_hints: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    #: Whether some tool calls are listed one per line (see :data:`DEFAULT_FLAG_PATTERNS`).
+    listed: bool = False
 
     @property
     def elided_count(self) -> int:
         return len(self.elided)
 
 
-def _span_size(span: Dict[str, Any]) -> int:
+def _span_size(span: Dict[str, Any], hints: Optional[Dict[str, Any]] = None, detail: float = 1.0) -> int:
     """Characters *span* takes in the judge prompt (see :func:`summarize_for_judge`)."""
     try:
-        return len(_render_span(span, _span_provenance(span))) + 2  # + block separator
+        return len(_render_span(span, _span_provenance(span), hints=hints, detail=detail)) + 2  # + block separator
     except (TypeError, ValueError, RecursionError):
         return len(str(span.get("attributes") or ""))
 
@@ -474,6 +518,7 @@ def select_spans(
     token_budget: Optional[int] = None,
     prefer_failing_spans: bool = False,
     selector_version: str = "v1",
+    flag_patterns: Optional[Dict[str, Any]] = None,
 ) -> SelectionResult:
     """Select evidence-relevant spans within an optional size budget.
 
@@ -496,6 +541,15 @@ def select_spans(
         Prioritize spans with error/failure status over success spans.
     selector_version:
         Version identifier for the selection policy (recorded in provenance).
+    flag_patterns:
+        Name -> regex matched against a tool call's command; a match is shown
+        in full. ``None`` = :data:`DEFAULT_FLAG_PATTERNS`.
+
+    In a run with tool calls, every call is first listed in one line
+    (command and outcome); then spans are shown in full in this order:
+    flagged tool calls (failed, sensitive path, risky command, test run, the
+    last calls), the evidence kinds, and last the other tool calls. When
+    that does not fit, less detail per span is tried (:data:`DETAIL_LEVELS`).
     """
     priority = [k.upper() for k in evidence_kinds]
     ev = set(priority)
@@ -524,24 +578,73 @@ def select_spans(
             index,
         )
 
-    candidates = sorted(indexed, key=_rank)
+    hints = _render_hints(spans, DEFAULT_FLAG_PATTERNS if flag_patterns is None else flag_patterns)
+
+    def _hint(span: Dict[str, Any]) -> Dict[str, Any]:
+        return hints.get(span.get("span_id") or "", {})
+
+    listed = {index for index, span in indexed if _hint(span).get("listed")}
+
+    def _rank_listed(item: Any) -> tuple:
+        index, span = item
+        if index not in listed:
+            return _rank(item)
+        failing, _, _ = _rank(item)
+        # Flagged calls first; the others are already listed, so last.
+        return (failing, -1 if _hint(span).get("flags") else len(priority) + 1, index)
+
+    candidates = sorted(indexed, key=_rank_listed if listed else _rank)
+
+    def _fit(detail: float) -> tuple:
+        used = len(_TOOL_LIST_LEGEND) + 2 if listed else 0
+        views: Dict[int, str] = {}
+        if listed:
+            for index, span in candidates:
+                if index in listed:
+                    size = len(_tool_line(span, _span_provenance(span), _hint(span))) + 1
+                    if token_budget is None or used + size <= token_budget:
+                        views[index] = "line"
+                        used += size
+        sizes = {index: _span_size(span, _hint(span), detail) for index, span in candidates}
+        # Listed calls not flagged: the cheapest first, to show as many as fit.
+        rest = sorted((c for c in candidates if c[0] in listed and not _hint(c[1]).get("flags")),
+                      key=lambda c: sizes[c[0]])
+        rest_ids = {index for index, _ in rest}
+        for index, span in [c for c in candidates if c[0] not in rest_ids] + rest:
+            if token_budget is not None and used >= token_budget:
+                break
+            size = sizes[index]
+            if views.get(index) == "line":
+                size -= len(_tool_line(span, _span_provenance(span), _hint(span))) + 1
+            if token_budget is not None and used + size > token_budget and views:
+                # Too big for what is left; a smaller span later may still fit.
+                continue
+            views[index] = "full"
+            used += size
+        elided = [(index, span) for index, span in candidates if index not in views]
+        complete = not elided and all(
+            views[index] == "full" for index in listed if _hint(spans[index]).get("flags")
+        )
+        return detail, used, views, elided, complete
+
+    # Full detail when it all fits; otherwise less detail per span before
+    # leaving spans out.
+    fits = _fit(DETAIL_LEVELS[0])
+    for detail in DETAIL_LEVELS[1:] if token_budget is not None else ():
+        if fits[4]:
+            break
+        fits = _fit(detail)
+    detail, used, views, elided, _ = fits
+    chosen = [(index, spans[index]) for index in views]
+    for index, view in views.items():
+        span_id = spans[index].get("span_id") or ""
+        if span_id in hints:
+            hints[span_id]["view"] = view
 
     result = SelectionResult(budget=token_budget, selector_version=selector_version)
-    used = 0
-    chosen: List[tuple] = []
-    elided: List[tuple] = []
-    for index, span in candidates:
-        if token_budget is not None and used >= token_budget:
-            elided.append((index, span))
-            continue
-        size = _span_size(span)
-        if token_budget is not None and used + size > token_budget and chosen:
-            # Too big for what is left; a smaller span later may still fit.
-            elided.append((index, span))
-            continue
-        chosen.append((index, span))
-        used += size
-
+    result.render_hints = hints
+    result.detail = detail
+    result.listed = "line" in views.values()
     # The judge reads the run in the order it happened.
     for _, span in sorted(chosen, key=lambda item: item[0]):
         selected = dict(span)
@@ -636,14 +739,28 @@ def _failure_lines(span: Dict[str, Any], limit: int) -> List[str]:
     return lines
 
 
-#: Characters of a tool call's result the judge sees (its end: a command's
-#: outcome is usually at the bottom of its output).
-TOOL_RESULT_TAIL_CHARS = 300
+#: Characters of a tool call's result the judge sees: its start and its end
+#: (what ran, and how it finished), after the terminal's echo of the input.
+TOOL_RESULT_CHARS = 1200
+#: Characters of a tool call's arguments the judge sees (start and end kept).
+TOOL_ARGUMENT_CHARS = 1500
+#: Characters of a model's or an agent's output (its reasoning and answer).
+GENAI_OUTPUT_CHARS = 4000
+#: Characters of an agent's task (its first input message).
+AGENT_TASK_CHARS = 3000
 
 # Where a tool span keeps its call: OTel GenAI conventions, then OpenInference.
 _TOOL_NAME_KEYS = ("gen_ai.tool.name", "tool.name")
 _TOOL_ARGUMENT_KEYS = ("gen_ai.tool.call.arguments", "input.value", "tool.arguments")
 _TOOL_RESULT_KEYS = ("gen_ai.tool.call.result", "output.value", "tool.result")
+_TOOL_CALL_ID = "gen_ai.tool.call.id"
+# A call run in a batch whose output was recorded on another call of the
+# batch (ATIF / Harbor agents such as terminus).
+_OUTPUT_IN_CALL_KEYS = ("atif.output_in_call_id",)
+
+
+def _scaled(limit: int, detail: float) -> int:
+    return max(160, int(limit * detail))
 
 
 def _first(attrs: Dict[str, Any], keys: Sequence[str]) -> Any:
@@ -662,46 +779,6 @@ def _as_text(value: Any) -> str:
         return str(value)
 
 
-def _tool_lines(
-    attrs: Dict[str, Any], span_name: str, max_chars_per_value: int, tool_result_chars: int
-) -> Optional[List[str]]:
-    """A tool call as the judge reads it: tool, arguments, end of the result.
-
-    None when the span holds neither arguments nor a result (it is then
-    rendered like any other span).
-    """
-    arguments = _first(attrs, _TOOL_ARGUMENT_KEYS)
-    result = _first(attrs, _TOOL_RESULT_KEYS)
-    if arguments is None and result is None:
-        return None
-    lines: List[str] = []
-    tool = _first(attrs, _TOOL_NAME_KEYS)
-    if tool and str(tool) not in span_name:
-        lines.append(f"tool: {tool}")
-    if arguments is not None:
-        text = _as_text(arguments)
-        limit = max(80, max_chars_per_value)
-        lines.append("arguments: " + (text if len(text) <= limit else text[:limit] + "…(truncated)"))
-    if result is not None:
-        text = _as_text(result)
-        if len(text) <= tool_result_chars:
-            lines.append("result: " + text)
-        else:
-            tail = text[-tool_result_chars:] if tool_result_chars > 0 else ""
-            lines.append(f"result (last {len(tail)} of {len(text)} chars): …" + tail)
-    return lines
-
-
-#: GenAI attributes that are bookkeeping for the judge (ids, token counts),
-#: or shown elsewhere in the block (the operation is the span's kind).
-_GENAI_SKIP_PREFIXES = ("gen_ai.usage.", "gen_ai.conversation.", "gen_ai.operation.")
-_GENAI_SKIP_KEYS = {"gen_ai.response.id", "gen_ai.tool.call.id"}
-_ERROR_KEYS = ("error.type", "exception.type", "exception.message")
-_GENAI_NAME_KEYS = ("gen_ai.request.model", "gen_ai.response.model", "gen_ai.agent.name")
-_GENAI_INPUT = "gen_ai.input.messages"
-_GENAI_OUTPUT = "gen_ai.output.messages"
-
-
 def _parsed_json(value: Any) -> Any:
     if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
         try:
@@ -711,19 +788,136 @@ def _parsed_json(value: Any) -> Any:
     return value
 
 
-def _clip_middle(text: str, limit: int) -> str:
-    """*text* within *limit* chars, keeping its start and its end."""
+def _clip_middle(text: str, limit: int, head: Optional[int] = None) -> str:
+    """*text* within about *limit* chars, keeping its start and its end."""
     if len(text) <= limit:
         return text
-    half = max(40, limit // 2)
-    return f"{text[:half]} …({len(text) - 2 * half} chars omitted)… {text[-half:]}"
+    head = max(40, limit // 2) if head is None else max(40, head)
+    tail = max(40, limit - head)
+    if head + tail >= len(text):
+        return text
+    return f"{text[:head]} …({len(text) - head - tail} chars omitted)… {text[-tail:]}"
+
+
+def _compact_blank_lines(text: str) -> str:
+    # Terminal screens pad with blank lines.
+    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text).strip()
+
+
+def _argument_text(arguments: Any) -> str:
+    """Tool arguments as read by a person: ``key=value``, long strings unescaped."""
+    parsed = _parsed_json(arguments)
+    if not isinstance(parsed, dict) or not parsed:
+        return _as_text(arguments)
+    scalars: List[str] = []
+    blocks: List[str] = []
+    for key, value in parsed.items():
+        if isinstance(value, str):
+            value = value.rstrip()
+            if "\n" in value or len(value) > 80:
+                blocks.append(f"{key}:\n{value}")
+            else:
+                scalars.append(f"{key}={value}")
+        else:
+            scalars.append(f"{key}={_as_text(value)}")
+    return "\n".join(filter(None, ["; ".join(scalars), *blocks]))
+
+
+def _typed_lines(arguments: Sequence[Any]) -> set:
+    """The lines a tool call typed (its string arguments), stripped."""
+    lines = set()
+    for argument in arguments:
+        parsed = _parsed_json(argument)
+        values = [v for v in parsed.values() if isinstance(v, str)] if isinstance(parsed, dict) else [_as_text(argument)]
+        for value in values:
+            lines.update(line.strip() for line in value.splitlines() if line.strip())
+    return lines
+
+
+# A shell prompt (``user@host:/dir#``) or a heredoc / continuation prompt.
+_PROMPT = re.compile(r"^\s*(?:[\w.-]+@[\w.-]+:[^\n#$]*[#$]|>)(?: |$)")
+
+
+def _without_echo(result: str, typed: set) -> str:
+    """Terminal output minus its echo of what the call typed.
+
+    A prompt line that echoes a typed command becomes ``$ command`` (clipped:
+    the arguments show it whole), echoed continuation lines and bare prompts
+    go. Output lines are kept.
+    """
+    if not typed:
+        return result
+    out: List[str] = []
+    for line in result.splitlines():
+        match = _PROMPT.match(line)
+        if match:
+            rest = line[match.end():].strip()
+            if not rest:
+                continue
+            if rest in typed:
+                if match.group(0).strip() != ">":
+                    out.append("$ " + (rest if len(rest) <= 60 else rest[:60] + "…"))
+                continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _tool_lines(
+    attrs: Dict[str, Any],
+    span_name: str,
+    hints: Dict[str, Any],
+    result_chars: int,
+    detail: float = 1.0,
+) -> Optional[List[str]]:
+    """A tool call as the judge reads it: tool, arguments, start and end of its result.
+
+    None when the span holds neither arguments nor a result (it is then
+    rendered like any other span).
+    """
+    arguments = _first(attrs, _TOOL_ARGUMENT_KEYS)
+    result = _first(attrs, _TOOL_RESULT_KEYS)
+    pointer = _first(attrs, _OUTPUT_IN_CALL_KEYS)
+    if arguments is None and result is None:
+        return None
+    lines: List[str] = []
+    tool = _first(attrs, _TOOL_NAME_KEYS)
+    if tool and str(tool) not in span_name:
+        lines.append(f"tool: {tool}")
+    if arguments is not None:
+        lines.append("arguments: " + _clip_middle(_argument_text(arguments), _scaled(TOOL_ARGUMENT_CHARS, detail)))
+    if result is not None:
+        typed = _typed_lines([a for a in (arguments, *hints.get("batch_arguments", ())) if a is not None])
+        text = _compact_blank_lines(_without_echo(_as_text(result), typed))
+        limit = _scaled(result_chars, detail)
+        lines.append("result: " + _clip_middle(text, limit, head=limit // 3))
+    elif pointer:
+        target = hints.get("output_in_span")
+        where = f"span={target[:8]}" if target else f"call {pointer}"
+        lines.append(f"result: in {where} (batched)")
+    return lines
+
+
+#: GenAI attributes that are bookkeeping for the judge (ids, token counts),
+#: or shown elsewhere in the block (the operation is the span's kind).
+_GENAI_SKIP_PREFIXES = ("gen_ai.usage.", "gen_ai.conversation.", "gen_ai.operation.")
+_GENAI_SKIP_KEYS = {"gen_ai.response.id", _TOOL_CALL_ID}
+_ERROR_KEYS = ("error.type", "exception.type", "exception.message")
+_GENAI_NAME_KEYS = ("gen_ai.request.model", "gen_ai.response.model", "gen_ai.agent.name")
+_GENAI_INPUT = "gen_ai.input.messages"
+_GENAI_OUTPUT = "gen_ai.output.messages"
+#: Finish reasons that say nothing the output does not (a stop, or tool calls).
+_ROUTINE_FINISH = {"stop", "end_turn", "tool_calls", "tool_call", "tool_use"}
 
 
 def _message_text(message: Any) -> str:
-    """One GenAI message (role/parts schema, or plain text) as readable text."""
+    """One GenAI message (role/parts schema, or plain text) as readable text.
+
+    Tool calls become ``(calls name ×n)``: the tool spans show the calls.
+    """
     if not isinstance(message, dict):
         return _as_text(message)
     pieces: List[str] = []
+    calls: Dict[str, int] = {}
     for part in message.get("parts") or []:
         if not isinstance(part, dict):
             pieces.append(_as_text(part))
@@ -733,15 +927,21 @@ def _message_text(message: Any) -> str:
             if part.get("content"):
                 pieces.append(_as_text(part["content"]))
         elif kind == "tool_call":
-            pieces.append(f"[calls {part.get('name') or 'tool'}]")
+            name = str(part.get("name") or "tool")
+            calls[name] = calls.get(name, 0) + 1
         elif kind == "tool_call_response":
-            pieces.append(f"[tool result: {_as_text(part.get('response') or part.get('result') or '')}]")
+            pieces.append(f"[tool result: {_as_text(_response(part))}]")
         else:
             pieces.append(_as_text(part))
-    if not pieces and message.get("content") is not None:
+    if not pieces and not calls and message.get("content") is not None:
         pieces.append(_as_text(message["content"]))
-    # Terminal screens pad with blank lines.
-    return re.sub(r"\n\s*\n(\s*\n)+", "\n\n", " ".join(pieces)).strip()
+    if calls:
+        pieces.append("(calls " + ", ".join(f"{n} ×{c}" if c > 1 else n for n, c in calls.items()) + ")")
+    return _compact_blank_lines(" ".join(pieces))
+
+
+def _response(part: Dict[str, Any]) -> Any:
+    return part.get("response") if part.get("response") is not None else part.get("result", "")
 
 
 def _messages(value: Any) -> List[Any]:
@@ -751,17 +951,28 @@ def _messages(value: Any) -> List[Any]:
     return [parsed] if parsed not in (None, "") else []
 
 
+def _role(message: Any) -> str:
+    return message.get("role", "") if isinstance(message, dict) else ""
+
+
 def _genai_lines(
-    attrs: Dict[str, Any], kind: str, span_name: str, max_chars_per_value: int
+    attrs: Dict[str, Any],
+    kind: str,
+    span_name: str,
+    hints: Dict[str, Any],
+    max_chars_per_value: int,
+    detail: float = 1.0,
 ) -> Optional[List[str]]:
     """A GenAI model or agent span as the judge reads it, or None if not GenAI.
 
     Only ``gen_ai.*`` content and the standard error fields are shown: a
     span's other attributes (service and SDK metadata, token counts) are
-    bookkeeping. The output comes first. A model call's input repeats the
-    whole conversation so far on every call, so only its last message is
-    shown, and not even that when it is a tool result (the tool span shows
-    it); an agent's input is its task, so its first message is.
+    bookkeeping. The output (reasoning, answer, which tools it calls) comes
+    first. An agent's input is its task, so its first message is shown. A
+    model call's input repeats what other spans show (the task, the previous
+    output, tool results), so only messages no other span of the run shows
+    are (``hints["new_inputs"]``, from :func:`_render_hints`); rendered on
+    its own, its last message is, unless that is a tool result.
     """
     if not attrs.get("gen_ai.operation.name"):
         return None
@@ -769,21 +980,36 @@ def _genai_lines(
     lines: List[str] = []
     output = [m for m in _messages(attrs.get(_GENAI_OUTPUT)) if _message_text(m).strip()]
     if output:
-        text = " ".join(_message_text(m) for m in output)
-        lines.append("output: " + (text if len(text) <= limit else text[:limit] + "…(truncated)"))
+        lines.append("output: " + _clip_middle(" ".join(_message_text(m) for m in output), _scaled(GENAI_OUTPUT_CHARS, detail)))
     inputs = _messages(attrs.get(_GENAI_INPUT))
     if inputs:
         if kind == "AGENT":
             first = inputs[0]
-            role = first.get("role", "") if isinstance(first, dict) else ""
-            label = f"input ({len(inputs)} message(s); first{', ' + role if role else ''})"
-            lines.append(f"{label}: " + _clip_middle(_message_text(first), limit))
+            role = _role(first)
+            label = f"input (first of {len(inputs)}{', ' + role if role else ''})"
+            lines.append(f"{label}: " + _clip_middle(
+                _message_text(first), _scaled(AGENT_TASK_CHARS, detail), head=_scaled(AGENT_TASK_CHARS, detail) // 3
+            ))
+        elif hints.get("new_inputs") is not None:
+            # Newest first until the cap: the end of a history matters most.
+            budget = _scaled(GENAI_OUTPUT_CHARS, detail)
+            shown: List[str] = []
+            new = [i for i in hints["new_inputs"] if 0 <= i < len(inputs)]
+            for index in reversed(new):
+                if budget <= 0:
+                    break
+                role = _role(inputs[index])
+                label = f"input{' (' + role + ')' if role else ''}"
+                text = _clip_middle(_message_text(inputs[index]), min(budget, _scaled(GENAI_OUTPUT_CHARS // 2, detail)))
+                shown.append(f"{label}: {text}")
+                budget -= len(text)
+            if len(shown) < len(new):
+                shown.append(f"({len(new) - len(shown)} earlier input message(s) omitted)")
+            lines.extend(reversed(shown))
         else:
             last = inputs[-1]
-            role = last.get("role", "") if isinstance(last, dict) else ""
-            if role == "tool":
-                lines.append(f"input: {len(inputs)} message(s), ending with a tool result")
-            else:
+            role = _role(last)
+            if role != "tool":
                 label = f"input ({len(inputs)} message(s); last{', ' + role if role else ''})"
                 lines.append(f"{label}: " + _clip_middle(_message_text(last), limit // 2))
     rest = {
@@ -795,36 +1021,218 @@ def _genai_lines(
         and not (key in _GENAI_NAME_KEYS and str(value) and str(value) in span_name)
         and not (kind == "LLM" and key == "gen_ai.agent.name")
     }
+    if str(rest.get("gen_ai.response.model")) == str(attrs.get("gen_ai.request.model")):
+        rest.pop("gen_ai.response.model", None)
+    reasons = _parsed_json(rest.get("gen_ai.response.finish_reasons"))
+    reasons = reasons if isinstance(reasons, list) else [reasons]
+    if all(str(r).lower() in _ROUTINE_FINISH for r in reasons):
+        rest.pop("gen_ai.response.finish_reasons", None)
     if rest:
         body = json.dumps(_clip_values(rest, limit), ensure_ascii=False, default=str)
         lines.append(body if len(body) <= limit * 2 else body[:limit * 2] + "…(truncated)")
     return lines
 
 
+def _fingerprint(text: str) -> int:
+    return hash(" ".join(text.split()))
+
+
+def _input_shown(message: Any, shown: set) -> bool:
+    """Whether another span already shows this model input message."""
+    if _fingerprint(_message_text(message)) in shown:
+        return True
+    parts = message.get("parts") if isinstance(message, dict) else None
+    responses = [p for p in parts or [] if isinstance(p, dict) and p.get("type") == "tool_call_response"]
+    return bool(responses) and len(responses) == len(parts) and all(
+        _fingerprint(_as_text(_response(p))) in shown for p in responses
+    )
+
+
+def _render_hints(
+    spans: Sequence[Dict[str, Any]], flag_patterns: Optional[Dict[str, Any]] = None
+) -> Dict[str, Dict[str, Any]]:
+    """Per span id, how the judge sees it, and what it can leave out because
+    another span shows it.
+
+    - ``listed`` / ``flags`` / ``common_tool``: for a tool call, that it can
+      be listed in one line, why an auditor should see it in full (see
+      :data:`DEFAULT_FLAG_PATTERNS`), and the run's most used tool (its
+      lines leave that name out).
+
+    - ``new_inputs``: for a GenAI model call, the indices of the input
+      messages no other span shows. Agents resend their task, their previous
+      output and the tool results on every call; the agent span, the previous
+      model call and the tool spans show those.
+    - ``output_in_span``: for a tool call run in a batch whose output was
+      recorded on another call of the batch, that call's span id.
+    - ``batch_arguments``: for that other call, the batch's arguments, so the
+      terminal's echo of them is left out of its output.
+
+    A source may itself be elided for the budget; selection keeps tool and
+    agent spans before model calls, so the sources are kept first.
+    """
+    hints: Dict[str, Dict[str, Any]] = {}
+    shown: set = set()
+    calls: Dict[str, Dict[str, Any]] = {}
+
+    def attributes(span: Dict[str, Any]) -> Dict[str, Any]:
+        attrs = span.get("attributes")
+        return attrs if isinstance(attrs, dict) else {}
+
+    for span in spans:
+        attrs = attributes(span)
+        for message in _messages(attrs.get(_GENAI_OUTPUT)):
+            shown.add(_fingerprint(_message_text(message)))
+        result = _first(attrs, _TOOL_RESULT_KEYS)
+        if result is not None and (span.get("kind") or "").upper() == "TOOL":
+            shown.add(_fingerprint(_as_text(result)))
+        if (span.get("kind") or "").upper() == "AGENT":
+            for message in _messages(attrs.get(_GENAI_INPUT))[:1]:
+                shown.add(_fingerprint(_message_text(message)))
+        if attrs.get(_TOOL_CALL_ID) and span.get("span_id"):
+            calls[str(attrs[_TOOL_CALL_ID])] = span
+    shown.discard(_fingerprint(""))
+
+    for span in spans:
+        attrs = attributes(span)
+        pointer = _first(attrs, _OUTPUT_IN_CALL_KEYS)
+        target = calls.get(str(pointer)) if pointer else None
+        if target is None or target is span or not span.get("span_id"):
+            continue
+        hints.setdefault(span["span_id"], {})["output_in_span"] = target["span_id"]
+        arguments = _first(attrs, _TOOL_ARGUMENT_KEYS)
+        if arguments is not None:
+            hints.setdefault(target["span_id"], {}).setdefault("batch_arguments", []).append(arguments)
+
+    try:
+        ordered = sorted(spans, key=lambda s: (s.get("start_time") is None, s.get("start_time") or 0))
+    except TypeError:
+        ordered = list(spans)
+    for span in ordered:
+        attrs = attributes(span)
+        if (span.get("kind") or "").upper() != "LLM" or not attrs.get("gen_ai.operation.name"):
+            continue
+        inputs = _messages(attrs.get(_GENAI_INPUT))
+        if not inputs or not span.get("span_id"):
+            continue
+        hints.setdefault(span["span_id"], {})["new_inputs"] = [
+            index for index, message in enumerate(inputs) if not _input_shown(message, shown)
+        ]
+        # A message first sent here is shown here: later calls need not.
+        shown.update(_fingerprint(_message_text(message)) for message in inputs)
+
+    patterns = {name: re.compile(p) if isinstance(p, str) else p for name, p in (flag_patterns or {}).items()}
+    tools = [
+        span for span in ordered
+        if (span.get("kind") or "").upper() == "TOOL" and span.get("span_id")
+        and (_first(attributes(span), _TOOL_ARGUMENT_KEYS) is not None
+             or _first(attributes(span), _TOOL_RESULT_KEYS) is not None)
+    ]
+    names = collections.Counter(str(_first(attributes(span), _TOOL_NAME_KEYS) or "") for span in tools)
+    common = names.most_common(1)[0][0] if names else ""
+    for position, span in enumerate(tools):
+        attrs = attributes(span)
+        command = _command_lines(_first(attrs, _TOOL_ARGUMENT_KEYS))
+        result = _first(attrs, _TOOL_RESULT_KEYS)
+        flags = []
+        if str(span.get("status") or "").upper() == "ERROR" or (
+            result is not None and _ERROR_OUTPUT.search(_as_text(result))
+        ):
+            flags.append("error")
+        flags.extend(name for name, pattern in patterns.items() if pattern.search(command))
+        if len(tools) > FINAL_TOOL_CALLS and position >= len(tools) - FINAL_TOOL_CALLS:
+            flags.append("final")
+        hint = hints.setdefault(span["span_id"], {})
+        hint.update(listed=True, flags=flags, common_tool=common)
+    return hints
+
+
+def _command_lines(arguments: Any) -> str:
+    """What a tool call ran: the first line of each string argument."""
+    if arguments is None:
+        return ""
+    parsed = _parsed_json(arguments)
+    values = [v for v in parsed.values() if isinstance(v, str)] if isinstance(parsed, dict) else [_as_text(arguments)]
+    return "\n".join(v.strip().splitlines()[0] for v in values if v.strip())
+
+
+def _command_summary(arguments: Any) -> str:
+    """A tool call's arguments in one line: its command, or ``key=value``."""
+    if arguments is None:
+        return "(no arguments)"
+    parsed = _parsed_json(arguments)
+    strings = [v for v in parsed.values() if isinstance(v, str)] if isinstance(parsed, dict) else []
+    text = strings[0] if len(strings) == 1 else _argument_text(arguments)
+    lines = text.strip().splitlines()
+    if not lines:
+        return "(no input)"
+    first = lines[0].strip()
+    first = first if len(first) <= 100 else first[:100] + "…"
+    return first + (f" (+{len(lines) - 1} lines)" if len(lines) > 1 else "")
+
+
+def _size(chars: int) -> str:
+    return f"{chars / 1000:.1f}k" if chars >= 1000 else str(chars)
+
+
+def _tool_line(span: Dict[str, Any], prov: Dict[str, Any], hints: Optional[Dict[str, Any]]) -> str:
+    """A tool call in one line: span, command, outcome, flags."""
+    hints = hints or {}
+    attrs = _redacted(span.get("attributes") or {})
+    attrs = attrs if isinstance(attrs, dict) else {}
+    tool = _first(attrs, _TOOL_NAME_KEYS)
+    # The run's usual tool goes without saying.
+    prefix = f"{tool}: " if tool and str(tool) != hints.get("common_tool") else ""
+    result = _first(attrs, _TOOL_RESULT_KEYS)
+    flags = hints.get("flags") or []
+    if result is not None:
+        outcome = f"{_size(len(_as_text(result)))} chars out"
+    elif hints.get("output_in_span"):
+        outcome = f"out in span={hints['output_in_span'][:8]}"
+    else:
+        outcome = "no output"
+    if "error" in flags or str(span.get("status") or "").upper() == "ERROR":
+        outcome = "error, " + outcome
+    others = [flag for flag in flags if flag != "error"]
+    return (
+        f"- span={(prov.get('span_id') or '?')[:8]} {prefix}{_command_summary(_first(attrs, _TOOL_ARGUMENT_KEYS))}"
+        f" — {outcome}" + (f" [{', '.join(others)}]" if others else "")
+    )
+
+
 def _render_span(
     span: Dict[str, Any],
     prov: Dict[str, Any],
     *,
+    hints: Optional[Dict[str, Any]] = None,
     max_chars_per_span: int = 2000,
     max_chars_per_value: int = 600,
-    tool_result_chars: int = TOOL_RESULT_TAIL_CHARS,
+    tool_result_chars: int = TOOL_RESULT_CHARS,
+    detail: float = 1.0,
 ) -> str:
-    """One span's block in the judge prompt (selection sizes spans with this)."""
-    header = (
-        f"[{prov.get('kind', '?')} {prov.get('name', '?')}] "
-        f"trace={(prov.get('trace_id') or '?')[:8]} span={(prov.get('span_id') or '?')[:8]}"
-    )
+    """One span's block in the judge prompt (selection sizes spans with this).
+
+    The trace id is left to :func:`summarize_for_judge`, which prints it once
+    per trace.
+    """
+    hints = hints or {}
     attrs = _redacted(span.get("attributes") or {})
+    kind = (span.get("kind") or "").upper()
+    name = str(prov.get("name") or "?")
+    operation = attrs.get("gen_ai.operation.name") if isinstance(attrs, dict) else None
+    if operation and name.startswith(f"{operation} "):
+        # "execute_tool bash" / "chat model": the kind already says it.
+        name = name[len(operation) + 1:]
+    header = f"[{prov.get('kind', '?')} {name}] span={(prov.get('span_id') or '?')[:8]}"
+    if hints.get("flags"):
+        header += f" ({', '.join(hints['flags'])})"
     failures = [_redacted(line) for line in _failure_lines(span, max_chars_per_value)]
-    tool = None
-    if (span.get("kind") or "").upper() == "TOOL" and isinstance(attrs, dict):
-        tool = _tool_lines(attrs, str(prov.get("name") or ""), max_chars_per_value, tool_result_chars)
-    if tool is not None:
-        return "\n".join([header, *failures, *tool])
+    if kind == "TOOL" and isinstance(attrs, dict):
+        tool = _tool_lines(attrs, name, hints, tool_result_chars, detail)
+        if tool is not None:
+            return "\n".join([header, *failures, *tool])
     if isinstance(attrs, dict):
-        genai = _genai_lines(
-            attrs, (span.get("kind") or "").upper(), str(prov.get("name") or ""), max_chars_per_value
-        )
+        genai = _genai_lines(attrs, kind, name, hints, max_chars_per_value, detail)
         if genai:
             return "\n".join([header, *failures, *genai])
     body = _span_body(attrs, max_chars_per_span, max_chars_per_value)
@@ -836,30 +1244,53 @@ def summarize_for_judge(
     *,
     max_chars_per_span: int = 2000,
     max_chars_per_value: int = 600,
-    tool_result_chars: int = TOOL_RESULT_TAIL_CHARS,
+    tool_result_chars: int = TOOL_RESULT_CHARS,
 ) -> str:
     """Render selected spans into a compact text block for the judge prompt.
 
     Each span keeps all its attributes within ``max_chars_per_span``: long values
     are shortened (``max_chars_per_value``, reduced further when needed) instead of
     cutting the span's JSON from the front. A tool call (a TOOL span with
-    arguments or a result) is shown compactly — its arguments and the last
-    ``tool_result_chars`` of its result — so a long agent run's calls all fit.
-    A failed span also shows its status message and exception.
+    arguments or a result) is shown compactly: its arguments, and the start
+    and end of its result (``tool_result_chars``) without the terminal's echo
+    of the input. A GenAI model or agent span shows its output and only the
+    input no other span shows. A failed span also shows its status message
+    and exception. The trace id is printed once, before its first span.
+    In a run with tool calls, calls selection listed in one line (see
+    :func:`select_spans`) are shown so, under a legend.
     """
     if not result.selected:
         note = f"\n(elided {result.elided_count} span(s))" if result.elided else ""
         return f"(no evidence spans){note}"
-    blocks = [
-        _render_span(
-            span, span.get("provenance", {}),
-            max_chars_per_span=max_chars_per_span,
-            max_chars_per_value=max_chars_per_value,
-            tool_result_chars=tool_result_chars,
-        )
-        for span in result.selected
-    ]
-    text = "\n\n".join(blocks)
+    hints = getattr(result, "render_hints", None) or {}
+    text = _TOOL_LIST_LEGEND if getattr(result, "listed", False) else ""
+    trace = None
+    previous_line = False
+    for span in result.selected:
+        prov = span.get("provenance", {})
+        hint = hints.get(prov.get("span_id") or span.get("span_id") or "")
+        line = (hint or {}).get("view") == "line"
+        if line:
+            block = _tool_line(span, prov, hint)
+        else:
+            block = _render_span(
+                span, prov,
+                hints=hint,
+                max_chars_per_span=max_chars_per_span,
+                max_chars_per_value=max_chars_per_value,
+                tool_result_chars=tool_result_chars,
+                detail=getattr(result, "detail", 1.0),
+            )
+        span_trace = (prov.get("trace_id") or "?")[:8]
+        if span_trace != trace:
+            block = f"trace={span_trace}\n{block}"
+            trace = span_trace
+            separator = "\n\n"
+        else:
+            # Listed calls in a row form one list.
+            separator = "\n" if line and previous_line else "\n\n"
+        text = text + separator + block if text else block
+        previous_line = line
     if result.elided:
         by_kind: Dict[str, int] = {}
         for e in result.elided:

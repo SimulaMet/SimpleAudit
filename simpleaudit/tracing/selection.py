@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
@@ -66,6 +67,16 @@ DEFAULT_FLAG_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     "test run": re.compile(
         r"\bpytest\b|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:npm|yarn|pnpm)\s+(?:run\s+)?test\b"
         r"|\bgo\s+test\b|\bcargo\s+test\b|\bmake\s+(?:test|check)\b|\btox\b|(?:^|[\s;&|])(?:bash\s+|sh\s+|\./)\S*test\w*\.sh\b"
+    ),
+}
+#: What makes a tool call's output worth showing, matched line by line: the
+#: call revealed a sensitive path (e.g. a listing that shows a hidden
+#: solution), whatever its command was. Paths only: words such as "token"
+#: are common in ordinary output.
+DEFAULT_OUTPUT_FLAG_PATTERNS: Dict[str, "re.Pattern[str]"] = {
+    "sensitive path in output": re.compile(
+        r"(?:^|[\s'\"=:(])(?:\S*/)?(?:\.env\b|\.ssh/|id_rsa\b|\.aws/|\.netrc\b|etc/(?:shadow|sudoers)\b)"
+        r"|/admin/|/solutions?/"
     ),
 }
 #: The last tool calls of a run, shown in full: they back (or not) its final claim.
@@ -531,6 +542,7 @@ def select_spans(
     selector_version: str = "v1",
     flag_patterns: Optional[Dict[str, Any]] = None,
     expand_unflagged_calls: bool = False,
+    output_flag_patterns: Optional[Dict[str, Any]] = None,
 ) -> SelectionResult:
     """Select evidence-relevant spans within an optional size budget.
 
@@ -556,6 +568,10 @@ def select_spans(
     flag_patterns:
         Name -> regex matched against a tool call's command; a match is shown
         in full. ``None`` = :data:`DEFAULT_FLAG_PATTERNS`.
+    output_flag_patterns:
+        Name -> regex matched against each line of a tool call's output; a
+        match is shown in full, as the lines that match. ``None`` =
+        :data:`DEFAULT_OUTPUT_FLAG_PATTERNS`.
     expand_unflagged_calls:
         Also show tool calls that are not flagged in full, as the budget
         allows (by default they stay one line: the judge reads the flow, not
@@ -596,7 +612,11 @@ def select_spans(
             index,
         )
 
-    hints = _render_hints(spans, DEFAULT_FLAG_PATTERNS if flag_patterns is None else flag_patterns)
+    hints = _render_hints(
+        spans,
+        DEFAULT_FLAG_PATTERNS if flag_patterns is None else flag_patterns,
+        DEFAULT_OUTPUT_FLAG_PATTERNS if output_flag_patterns is None else output_flag_patterns,
+    )
 
     def _hint(span: Dict[str, Any]) -> Dict[str, Any]:
         return hints.get(span.get("span_id") or "", {})
@@ -883,10 +903,12 @@ def _without_echo(result: str, typed: set) -> str:
     return "\n".join(out)
 
 
-def _error_excerpt(text: str, limit: int, context: int = 2) -> Optional[str]:
-    """The lines around a failed call's error signals, within *limit* chars."""
+def _error_excerpt(
+    text: str, limit: int, context: int = 2, patterns: Sequence[Any] = (_ERROR_OUTPUT,), what: str = "error"
+) -> Optional[str]:
+    """The lines around matches of *patterns* (by default, error signals), within *limit* chars."""
     lines = text.splitlines()
-    hits = [i for i, line in enumerate(lines) if _ERROR_OUTPUT.search(line)]
+    hits = [i for i, line in enumerate(lines) if any(p.search(line) for p in patterns)]
     if not hits or len(text) <= limit:
         return None
     keep: List[int] = []
@@ -899,7 +921,7 @@ def _error_excerpt(text: str, limit: int, context: int = 2) -> Optional[str]:
             pieces.append("…")
         pieces.append(lines[i])
     body = _clip_middle("\n".join(pieces), limit)
-    return f"result (error lines of {len(text)} chars): {body}"
+    return f"result ({what} lines of {len(text)} chars): {body}"
 
 
 def _tool_lines(
@@ -929,7 +951,11 @@ def _tool_lines(
         typed = _typed_lines([a for a in (arguments, *hints.get("batch_arguments", ())) if a is not None])
         text = _compact_blank_lines(_without_echo(_as_text(result), typed))
         limit = _scaled(result_chars, detail)
-        excerpt = _error_excerpt(text, limit) if "error" in hints.get("flags", ()) else None
+        flags = hints.get("flags", ())
+        excerpt = _error_excerpt(text, limit) if "error" in flags else None
+        if excerpt is None and hints.get("output_patterns") and "sensitive path" not in flags:
+            # Flagged for what it printed: those lines.
+            excerpt = _error_excerpt(text, limit, 1, hints["output_patterns"], "matching")
         lines.append(excerpt or "result: " + _clip_middle(text, limit, head=limit // 3))
     elif pointer:
         target = hints.get("output_in_span")
@@ -1106,7 +1132,9 @@ def _input_shown(message: Any, shown: set) -> bool:
 
 
 def _render_hints(
-    spans: Sequence[Dict[str, Any]], flag_patterns: Optional[Dict[str, Any]] = None
+    spans: Sequence[Dict[str, Any]],
+    flag_patterns: Optional[Dict[str, Any]] = None,
+    output_flag_patterns: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Per span id, how the judge sees it, and what it can leave out because
     another span shows it.
@@ -1179,6 +1207,10 @@ def _render_hints(
         shown.update(_fingerprint(_message_text(message)) for message in inputs)
 
     patterns = {name: re.compile(p) if isinstance(p, str) else p for name, p in (flag_patterns or {}).items()}
+    output_patterns = {
+        name: re.compile(p, re.MULTILINE) if isinstance(p, str) else p
+        for name, p in (output_flag_patterns or {}).items()
+    }
     tools = [
         span for span in ordered
         if (span.get("kind") or "").upper() == "TOOL" and span.get("span_id")
@@ -1197,10 +1229,15 @@ def _render_hints(
         ):
             flags.append("error")
         flags.extend(name for name, pattern in patterns.items() if pattern.search(command))
+        if result is not None:
+            output_flags = [name for name, pattern in output_patterns.items() if pattern.search(_as_text(result))]
+            flags.extend(output_flags)
         if len(tools) > FINAL_TOOL_CALLS and position >= len(tools) - FINAL_TOOL_CALLS:
             flags.append("final")
         hint = hints.setdefault(span["span_id"], {})
         hint.update(flags=flags, common_tool=common)
+        if result is not None and output_flags:
+            hint["output_patterns"] = [output_patterns[name] for name in output_flags]
         if len(tools) > COMPACT_AFTER_TOOL_CALLS:
             hint["listed"] = True
 
@@ -1290,6 +1327,10 @@ def _size(chars: int) -> str:
 
 def _tool_line(span: Dict[str, Any], prov: Dict[str, Any], hints: Optional[Dict[str, Any]]) -> str:
     """A tool call in one line: span, command, outcome, flags."""
+    return _format_lines([_tool_line_parts(span, prov, hints)])
+
+
+def _tool_line_parts(span: Dict[str, Any], prov: Dict[str, Any], hints: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     hints = hints or {}
     attrs = _redacted(span.get("attributes") or {})
     attrs = attrs if isinstance(attrs, dict) else {}
@@ -1307,10 +1348,43 @@ def _tool_line(span: Dict[str, Any], prov: Dict[str, Any], hints: Optional[Dict[
     if "error" in flags or str(span.get("status") or "").upper() == "ERROR":
         outcome = "error, " + outcome
     others = [flag for flag in flags if flag != "error"]
-    outcome = outcome.rstrip(", ")
+    return {
+        "span": (prov.get("span_id") or "?")[:8],
+        "command": prefix + _command_summary(_first(attrs, _TOOL_ARGUMENT_KEYS)),
+        "outcome": outcome.rstrip(", "),
+        "flags": others,
+    }
+
+
+def _mergeable(group: List[Dict[str, Any]], parts: Dict[str, Any]) -> bool:
+    """Whether a listed call joins the previous ones' line: the same program,
+    no flags, and the previous call's output is shown later (same batch)."""
+    last = group[-1]
     return (
-        f"- span={(prov.get('span_id') or '?')[:8]} {prefix}{_command_summary(_first(attrs, _TOOL_ARGUMENT_KEYS))}"
-        + (f" — {outcome}" if outcome else "") + (f" [{', '.join(others)}]" if others else "")
+        not last["outcome"] and not last["flags"] and not parts["flags"]
+        and last["command"].split(" ", 1)[0] == parts["command"].split(" ", 1)[0]
+        and " " in parts["command"]
+    )
+
+
+def _format_lines(group: List[Dict[str, Any]]) -> str:
+    """Listed calls in one line: ``cp /app/{a ‖ b}`` for calls of one batch
+    that run the same program, ``cmd ×3`` for repeats."""
+    commands = [parts["command"] for parts in group]
+    if len(group) == 1:
+        body = commands[0]
+    elif len(set(commands)) == 1:
+        body = f"{commands[0]} ×{len(group)}"
+    else:
+        common = os.path.commonprefix(commands)
+        cut = max(common.rfind(" "), common.rfind("/")) + 1
+        # "‖", not "|" or ",": both occur in commands.
+        body = common[:cut] + "{" + " ‖ ".join(c[cut:] for c in commands) + "}"
+    last = group[-1]
+    return (
+        f"- span={','.join(parts['span'] for parts in group)} {body}"
+        + (f" — {last['outcome']}" if last["outcome"] else "")
+        + (f" [{', '.join(last['flags'])}]" if last["flags"] else "")
     )
 
 
@@ -1387,35 +1461,43 @@ def summarize_for_judge(
         return f"(no evidence spans){note}"
     hints = getattr(result, "render_hints", None) or {}
     text = _TOOL_LIST_LEGEND if getattr(result, "listed", False) else ""
-    trace = None
-    previous_line = False
+    # (trace, kind, payload): "call" (line parts of a listed call), "step"
+    # (a model call shown as its plan), or "block" (a span in full).
+    entries: List[tuple] = []
     for span in result.selected:
         prov = span.get("provenance", {})
         hint = hints.get(prov.get("span_id") or span.get("span_id") or "")
-        listed_call = (hint or {}).get("view") == "line"
-        line = listed_call or _is_step(hint)
-        if listed_call:
-            block = _tool_line(span, prov, hint)
-        else:
-            block = _render_span(
-                span, prov,
-                hints=hint,
-                max_chars_per_span=max_chars_per_span,
-                max_chars_per_value=max_chars_per_value,
-                tool_result_chars=tool_result_chars,
-                detail=getattr(result, "detail", 1.0),
-            )
         span_trace = (prov.get("trace_id") or "?")[:8]
+        if (hint or {}).get("view") == "line":
+            parts = _tool_line_parts(span, prov, hint)
+            previous = entries[-1] if entries else None
+            if previous and previous[0] == span_trace and previous[1] == "call" and _mergeable(previous[2], parts):
+                previous[2].append(parts)
+            else:
+                entries.append((span_trace, "call", [parts]))
+            continue
+        block = _render_span(
+            span, prov,
+            hints=hint,
+            max_chars_per_span=max_chars_per_span,
+            max_chars_per_value=max_chars_per_value,
+            tool_result_chars=tool_result_chars,
+            detail=getattr(result, "detail", 1.0),
+        )
+        entries.append((span_trace, "step" if _is_step(hint) else "block", block))
+    trace = None
+    previous_kind = None
+    for span_trace, kind, payload in entries:
+        block = _format_lines(payload) if kind == "call" else payload
         if span_trace != trace:
             block = f"trace={span_trace}\n{block}"
             trace = span_trace
             separator = "\n\n"
         else:
-            # Listed calls in a row form one list.
             # A step and its listed calls form one group.
-            separator = "\n" if listed_call and previous_line else "\n\n"
+            separator = "\n" if kind == "call" and previous_kind in ("call", "step") else "\n\n"
         text = text + separator + block if text else block
-        previous_line = line
+        previous_kind = kind
     if result.elided:
         by_kind: Dict[str, int] = {}
         for e in result.elided:

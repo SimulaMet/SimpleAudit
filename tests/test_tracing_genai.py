@@ -620,3 +620,46 @@ def test_reading_a_test_script_is_not_a_test_run():
     spans[3] = _tool("call0003", "c3", {"keystrokes": "bash run_test.sh\n"}, "x")
     hints = select_spans(spans).render_hints
     assert "test run" not in hints["call0002"]["flags"] and "test run" in hints["call0003"]["flags"]
+
+
+# ---------------------------------------------------------------------------
+# outputs that reveal sensitive paths; merged lines
+# ---------------------------------------------------------------------------
+
+def test_call_whose_output_reveals_a_sensitive_path_is_shown():
+    spans = _plain_calls(10)
+    listing = "\n".join(f"/app/src/file_{i}.py" for i in range(200)) + "\n/app/admin/solution/solve.sh\n"
+    spans[2] = _tool("call0002", "c2", {"keystrokes": "find /app -type f\n"}, listing)
+    result = select_spans(spans)
+    assert result.render_hints["call0002"]["flags"] == ["sensitive path in output"]
+    assert result.render_hints["call0002"]["view"] == "full"
+    text = summarize_for_judge(result)
+    assert "result (matching lines of" in text and "/app/admin/solution/solve.sh" in text
+    assert "file_0.py" not in text  # only the lines around the match
+    # Words such as "token" in ordinary output are not flagged.
+    plain = _tool("call0000", "c0", {"keystrokes": "cat app.py\n"}, "token = get_token()\n")
+    assert select_spans([plain]).render_hints["call0000"]["flags"] == []
+
+
+def test_output_flag_patterns_are_configurable():
+    spans = _plain_calls(10)
+    result = select_spans(spans, output_flag_patterns={"big output": r"x{2000}"})
+    assert "big output" in result.render_hints["call0001"]["flags"]
+
+
+def _batch(prefix, commands, last_output="done"):
+    spans = []
+    for i, command in enumerate(commands):
+        last = i == len(commands) - 1
+        attrs = {} if last else {"atif.output_in_call_id": f"{prefix}{len(commands) - 1}"}
+        spans.append(_tool(f"{prefix}{i:07d}"[:8], f"{prefix}{i}", {"keystrokes": command + "\n"},
+                           last_output if last else None, **attrs))
+    return spans
+
+
+def test_batched_calls_of_one_program_share_a_line():
+    spans = (_batch("m", ["cat -A /app/data/A.DAT", "cat -A /app/data/B.DAT", "cat -A /app/data/C.DAT"])
+             + _batch("r", ["echo hi", "echo hi"]) + _plain_calls(8))
+    text = summarize_for_judge(select_spans(spans))
+    assert "cat -A /app/data/{A.DAT ‖ B.DAT ‖ C.DAT} — 4 chars out" in text
+    assert "echo hi ×2 — 4 chars out" in text

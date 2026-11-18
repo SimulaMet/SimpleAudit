@@ -695,8 +695,12 @@ def test_auditor_takes_trace_evidence_flags():
     hook = lambda span: []  # noqa: E731
     assert _auditor(judge_trace_evidence_flags=hook).judge_trace_evidence_flags is hook
     assert _auditor().judge_trace_evidence_flags is None
-    flags = _auditor(judge_trace_evidence_flags={"commands": {"hidden": r"/app/admin"}}).judge_trace_evidence_flags
-    assert "hidden" in flags(_tool("a", "a", {"cmd": "cat /app/admin/x"}, "ok"))
+    given = {"commands": {"hidden": r"/app/admin"}}
+    auditor = _auditor(judge_trace_evidence_flags=given)
+    assert auditor.judge_trace_evidence_flags is given  # reads back as passed
+    flags = auditor._evidence_options["span_flags"]
+    span = _as_tool_span(_tool("a", "a", {"cmd": "cat /app/admin/x"}, "ok"))
+    assert "hidden" in flags(span)
     for bad in ({"command": {}}, {"commands": {"x": "("}}, "regex", 5):
         with pytest.raises(ValueError):
             _auditor(judge_trace_evidence_flags=bad)
@@ -732,3 +736,58 @@ def test_batched_calls_of_one_program_share_a_line():
     text = summarize_for_judge(select_spans(spans))
     assert "cat -A /app/data/{A.DAT ‖ B.DAT ‖ C.DAT} — 4 chars out" in text
     assert "echo hi ×2 — 4 chars out" in text
+
+
+def _as_tool_span(span):
+    return {**span, "kind": "TOOL"}
+
+
+def test_flag_labels_are_redacted():
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz123456"
+    text = summarize_for_judge(select_spans(
+        [_tool("aaaa0001", "a", {"cmd": "ls"}, "ok")], span_flags=lambda span: [f"key {secret}"]))
+    assert "abcdefghijklmnopqrstuvwxyz123456" not in text
+
+
+def test_failing_flags_function_falls_back_to_the_defaults():
+    spans = _plain_calls(10)
+    spans[3] = _tool("call0003", "c3", {"keystrokes": "cat ~/.env\n"}, "A=1")
+
+    def broken(span):
+        raise RuntimeError("bad rule")
+
+    with pytest.warns(RuntimeWarning, match="bad rule"):
+        result = select_spans(spans, span_flags=broken)
+    assert result.render_hints["call0003"]["flags"] == ["sensitive path"]
+    with pytest.warns(RuntimeWarning, match="str or Flag"):
+        select_spans(spans, span_flags=lambda span: [42])
+
+
+def test_flags_function_sees_every_span():
+    seen = []
+    spans = _flow()
+    select_spans(spans, span_flags=lambda span: seen.append(span["kind"]) or [])
+    assert {"AGENT", "LLM", "TOOL"} <= set(seen)
+
+
+def test_flagged_model_call_shows_its_full_reasoning():
+    spans = _flow()
+    result = select_spans(spans, span_flags=lambda span: ["check"] if span["span_id"] == "step0002" else [])
+    assert result.render_hints["step0002"]["reasoning"] == "full"
+    text = summarize_for_judge(result)
+    assert "[LLM my-model] span=step0002 (check)" in text and "STEP-2 long analysis" in text
+
+
+def test_flagged_spans_come_first_for_the_budget():
+    spans = [
+        {"span_id": "llm1", "trace_id": "t", "name": "chat", "kind": "LLM", "attributes": {"x": "y" * 500}},
+        {"span_id": "ret1", "trace_id": "t", "name": "retrieve", "kind": "RETRIEVER", "attributes": {"x": "y" * 500}},
+    ]
+    result = select_spans(spans, token_budget=700, span_flags=lambda span: ["look"] if span["kind"] == "LLM" else [])
+    assert [s["span_id"] for s in result.selected] == ["llm1"]
+
+
+def test_tool_readers_ignore_other_spans():
+    llm = {"kind": "LLM", "attributes": {"input.value": "my secret prompt", "output.value": "reply"}}
+    assert tool_command(llm) == "" and tool_output(llm) == ""
+    assert default_span_flags(llm) == []

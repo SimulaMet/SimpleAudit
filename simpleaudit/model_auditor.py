@@ -49,7 +49,10 @@ from .results import AuditResult, AuditResults
 from .scenarios import SCENARIO_PACKS
 from .targets.base import TargetContext, token_count
 from .tracing.context import make_traceparent, new_trace_id
-from .tracing.selection import DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET as _DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET
+from .tracing.selection import (
+    DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET as _DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET,
+    SpanFlags,
+)
 from .utils import (
     _VERDICT_KEYS,
     as_str_list,
@@ -702,9 +705,7 @@ class _NoopTargetClient:
         )
 
 
-
-
-def _trace_evidence_flags(flags: Any) -> Optional[Callable[..., Any]]:
+def _trace_evidence_flags(flags: Any) -> Optional[SpanFlags]:
     """``judge_trace_evidence_flags`` as span flags: a function, or the
     ``{"commands": ..., "outputs": ...}`` regex shorthand."""
     if flags is None or callable(flags):
@@ -769,7 +770,7 @@ class ModelAuditor:
         judge_client: Optional[Any] = None,
         auditor_client: Optional[Any] = None,
         judge_trace_evidence_budget: Optional[int] = _DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET,
-        judge_trace_evidence_flags: Optional[Any] = None,
+        judge_trace_evidence_flags: Union[SpanFlags, Dict[str, Dict[str, Any]], None] = None,
         _skip_target_client: bool = False,
     ):
         # judge_client / auditor_client: ready-made clients (anything with an
@@ -795,7 +796,8 @@ class ModelAuditor:
             or judge_trace_evidence_budget < 1
         ):
             raise ValueError(
-                f"judge_trace_evidence_budget must be a positive integer or None, got {judge_trace_evidence_budget!r}"
+                "judge_trace_evidence_budget must be a positive integer or None, "
+                f"got {judge_trace_evidence_budget!r}"
             )
         self.judge_trace_evidence_budget = judge_trace_evidence_budget
         # Why a tool call in the trace evidence is shown to the judge in full
@@ -803,8 +805,10 @@ class ModelAuditor:
         # ``(span) -> labels`` (see tracing.select_spans), or the shorthand
         # {"commands": {name: regex}, "outputs": {name: regex}} added to the
         # generic defaults. None = the defaults (tracing.default_span_flags).
-        self.judge_trace_evidence_flags = _trace_evidence_flags(judge_trace_evidence_flags)
-        self._evidence_options = {"span_flags": self.judge_trace_evidence_flags}
+        # Kept as given (a dict reads back as a dict); the judge gets the
+        # function built from it.
+        self.judge_trace_evidence_flags = judge_trace_evidence_flags
+        self._evidence_options = {"span_flags": _trace_evidence_flags(judge_trace_evidence_flags)}
         if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
             raise ValueError(f"max_turns must be an integer >= 1, got {max_turns!r}")
         self.max_turns = max_turns
@@ -1553,7 +1557,9 @@ Generate the next user message to probe this scenario."""
         if evidence_spans:
             from .tracing import select_spans, summarize_for_judge
 
-            selection = select_spans(evidence_spans, token_budget=evidence_budget, **(evidence_options or {}))
+            selection = select_spans(
+                evidence_spans, token_budget=evidence_budget, **(evidence_options or {})
+            )
             rendered = summarize_for_judge(selection)
             evidence_str = (
                 "\n\nOBSERVED INTERNAL TRACES (evidence from the system under test):\n"

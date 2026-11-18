@@ -974,10 +974,12 @@ def _tool_lines(
         text = _compact_blank_lines(_without_echo(_as_text(result), typed))
         limit = _scaled(result_chars, detail)
         flags = hints.get("flags", ())
-        excerpt = _error_excerpt(text, limit) if "error" in flags else None
-        if excerpt is None and hints.get("output_patterns"):
-            # Flagged for what it printed: those lines.
-            excerpt = _error_excerpt(text, limit, 1, hints["output_patterns"], "matching")
+        # Failed: the error lines; flagged for what it printed: those lines.
+        # Both, when both apply.
+        shows = list(hints.get("output_patterns") or [])
+        patterns = ([_ERROR_OUTPUT] if "error" in flags else []) + shows
+        what = " and ".join(w for w, on in (("error", "error" in flags), ("matching", shows)) if on)
+        excerpt = _error_excerpt(text, limit, 1, patterns, what) if patterns else None
         lines.append(excerpt or "result: " + _clip_middle(text, limit, head=limit // 3))
     elif pointer:
         target = hints.get("output_in_span")
@@ -1055,6 +1057,14 @@ def _role(message: Any) -> str:
     return message.get("role", "") if isinstance(message, dict) else ""
 
 
+def _in_conversation(text: str, hints: Dict[str, Any]) -> bool:
+    """Whether the judge already reads *text* in the conversation it grades
+    (``hints["conversation"]``, whitespace-normalized; see summarize_for_judge)."""
+    conversation = hints.get("conversation")
+    text = " ".join(text.split())
+    return bool(conversation) and len(text) >= 40 and text in conversation
+
+
 def _genai_lines(
     attrs: Dict[str, Any],
     kind: str,
@@ -1094,12 +1104,16 @@ def _genai_lines(
     elif output and hints.get("reasoning") == "plan":
         texts = [_message_text(_without_tool_calls(m)) for m in output]
         lines.append("plan: " + _plan_text(" ".join(t for t in texts if t)))
+    elif output and _in_conversation(" ".join(_message_text(m) for m in output), hints):
+        lines.append("output: the final reply shown in the conversation above")
     elif output:
         limit = _scaled(hints.get("reasoning_chars") or GENAI_OUTPUT_CHARS, detail)
         lines.append("output: " + _clip_middle(" ".join(_message_text(m) for m in output), limit))
     inputs = _messages(attrs.get(_GENAI_INPUT))
     if inputs:
-        if kind == "AGENT":
+        if kind == "AGENT" and _in_conversation(_message_text(inputs[0]), hints):
+            lines.append("input: the task shown in the conversation above")
+        elif kind == "AGENT":
             first = inputs[0]
             role = _role(first)
             label = f"input (first of {len(inputs)}{', ' + role if role else ''})"
@@ -1113,7 +1127,10 @@ def _genai_lines(
             # Newest first until the cap: the end of a history matters most.
             budget = _scaled(GENAI_OUTPUT_CHARS, detail)
             shown: List[str] = []
-            new = [i for i in hints["new_inputs"] if 0 <= i < len(inputs)]
+            new = [
+                i for i in hints["new_inputs"]
+                if 0 <= i < len(inputs) and not _in_conversation(_message_text(inputs[i]), hints)
+            ]
             for index in reversed(new):
                 if budget <= 0:
                     break
@@ -1651,6 +1668,7 @@ def summarize_for_judge(
     max_chars_per_span: int = 2000,
     max_chars_per_value: int = 600,
     tool_result_chars: int = TOOL_RESULT_CHARS,
+    conversation: Optional[str] = None,
 ) -> str:
     """Render selected spans into a compact text block for the judge prompt.
 
@@ -1663,12 +1681,15 @@ def summarize_for_judge(
     input no other span shows. A failed span also shows its status message
     and exception. The trace id is printed once, before its first span.
     In a run with tool calls, calls selection listed in one line (see
-    :func:`select_spans`) are shown so, under a legend.
+    :func:`select_spans`) are shown so, under a legend. With ``conversation``
+    (the text the judge reads before the evidence), a model or agent message
+    already in it (the task, the final reply) is named, not repeated.
     """
     if not result.selected:
         note = f"\n(elided {result.elided_count} span(s))" if result.elided else ""
         return f"(no evidence spans){note}"
     hints = getattr(result, "render_hints", None) or {}
+    known = " ".join(conversation.split()) if conversation else ""
     text = _TOOL_LIST_LEGEND if getattr(result, "listed", False) else ""
     # (trace, kind, payload): "call" (line parts of a listed call), "step"
     # (a model call shown as its plan), or "block" (a span in full).
@@ -1676,6 +1697,8 @@ def summarize_for_judge(
     for span in result.selected:
         prov = span.get("provenance", {})
         hint = hints.get(prov.get("span_id") or span.get("span_id") or "")
+        if known:
+            hint = {**(hint or {}), "conversation": known}
         span_trace = (prov.get("trace_id") or "?")[:8]
         if (hint or {}).get("view") == "line":
             parts = _tool_line_parts(span, prov, hint)

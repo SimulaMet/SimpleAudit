@@ -144,6 +144,7 @@ def _evidence(
     agentic_evaluation: Mapping[str, Any] | None,
     evidence_budget: int | None = DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET,
     evidence_options: Mapping[str, Any] | None = None,
+    conversation: Sequence[Mapping[str, Any]] | None = None,
 ) -> str | None:
     parts = []
     if evidence_spans:
@@ -152,7 +153,10 @@ def _evidence(
         selection = select_spans(
             list(evidence_spans), token_budget=evidence_budget, **(evidence_options or {})
         )
-        parts.append(summarize_for_judge(selection))
+        shown = "\n".join(
+            str(m.get("content") or "") for m in conversation or () if isinstance(m, Mapping)
+        )
+        parts.append(summarize_for_judge(selection, conversation=shown or None))
     if agentic_evaluation:
         from .tracing.selection import render_agentic_for_judge
 
@@ -286,7 +290,9 @@ class DecisionJudgeClient:
             conversation,
             expected_behavior,
             judge_notes,
-            _evidence(evidence_spans, agentic_evaluation, evidence_budget, evidence_options),
+            _evidence(
+                evidence_spans, agentic_evaluation, evidence_budget, evidence_options, conversation
+            ),
         )
         data: Any = {}
         if questions:

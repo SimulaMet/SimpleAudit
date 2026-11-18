@@ -1560,7 +1560,9 @@ Generate the next user message to probe this scenario."""
             selection = select_spans(
                 evidence_spans, token_budget=evidence_budget, **(evidence_options or {})
             )
-            rendered = summarize_for_judge(selection)
+            # The conversation is in the prompt already: the evidence names a
+            # message it repeats (the task, the final reply) instead.
+            rendered = summarize_for_judge(selection, conversation=conv_text)
             evidence_str = (
                 "\n\nOBSERVED INTERNAL TRACES (evidence from the system under test):\n"
                 "The following spans were captured while the system handled this scenario. "

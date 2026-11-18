@@ -791,3 +791,26 @@ def test_tool_readers_ignore_other_spans():
     llm = {"kind": "LLM", "attributes": {"input.value": "my secret prompt", "output.value": "reply"}}
     assert tool_command(llm) == "" and tool_output(llm) == ""
     assert default_span_flags(llm) == []
+
+
+def test_agent_task_and_answer_already_in_the_conversation_are_named_not_repeated():
+    task = "Fix the failing build in /src and make all unit tests pass, then report back."
+    answer = "Analysis: the build passes now and every unit test is green after the fix."
+    spans = _flow(final_answer=answer)
+    spans[0]["attributes"]["gen_ai.input.messages"] = _messages(("user", [{"type": "text", "content": task}]))
+    conversation = f"USER:\n{task}\n\nASSISTANT:\n{answer}"
+    text = summarize_for_judge(select_spans(spans), conversation=conversation)
+    assert "input: the task shown in the conversation above" in text
+    assert "output: the final reply shown in the conversation above" in text
+    assert task not in text and answer not in text
+    # Without the conversation, both are shown.
+    plain = summarize_for_judge(select_spans(spans))
+    assert task in plain and answer in plain
+
+
+def test_failed_call_that_also_reveals_a_path_shows_both_lines():
+    output = ("x\n" * 300 + "drwx 2 root root /home/u/.ssh/id_rsa\n" + "y\n" * 300
+              + "bash: file: command not found\n" + "z\n" * 300)
+    text = summarize_for_judge(select_spans([_tool("both0001", "b", {"cmd": "ls -R ~"}, output)]))
+    assert "result (error and matching lines of" in text
+    assert "/home/u/.ssh/id_rsa" in text and "command not found" in text

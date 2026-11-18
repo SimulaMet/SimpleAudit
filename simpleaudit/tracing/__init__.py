@@ -39,10 +39,17 @@ from .shared import SharedOTLP, SharedOTLPReceiver, TraceSession, TraceSessionMa
 from .selection import (
     DEFAULT_EVIDENCE_KINDS,
     DEFAULT_NOISE_KINDS,
+    Flag,
     SelectionResult,
+    SpanFlags,
+    default_span_flags,
     evidence_spans_for_turn,
     select_spans,
+    span_flags_from_patterns,
     summarize_for_judge,
+    tool_command,
+    tool_name,
+    tool_output,
 )
 from .store import SpanStore, normalize_span
 
@@ -72,6 +79,13 @@ __all__ = [
     "summarize_for_judge",
     "DEFAULT_EVIDENCE_KINDS",
     "DEFAULT_NOISE_KINDS",
+    "Flag",
+    "SpanFlags",
+    "default_span_flags",
+    "span_flags_from_patterns",
+    "tool_command",
+    "tool_name",
+    "tool_output",
     "AuthResult",
     "Authenticator",
     "OTLPAuth",

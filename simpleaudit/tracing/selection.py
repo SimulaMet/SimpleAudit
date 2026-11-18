@@ -30,7 +30,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Union
 
 from simpleaudit.utils import is_secret_name, redact_url_secrets
 
@@ -44,39 +44,39 @@ DEFAULT_NOISE_KINDS = ("CHAIN", "EMBEDDING", "PROMPT")
 #: prompt. An agent trace can hold hundreds of spans; uncapped, the evidence
 #: block alone can overflow the judge's context and turn the scenario into
 #: an ERROR. Beyond the cap spans are elided (and listed as elided).
-DEFAULT_JUDGE_EVIDENCE_BUDGET = 20_000
+DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET = 20_000
 
 #: Per-span detail levels tried, in order, until every span fits the budget
 #: (a share of the tool output, argument and reasoning lengths below).
 DETAIL_LEVELS = (1.0, 0.5, 0.25)
 
 #: What makes a tool call worth showing in full to an auditor, matched against
-#: its command (the first line of each string argument). A call that failed,
-#: and the last :data:`FINAL_TOOL_CALLS` calls, are flagged too. Other calls
-#: are listed one per line (command and outcome) when the budget is short.
+#: its command (see :func:`tool_command`) by :func:`default_span_flags`.
+#: Generic on purpose: a benchmark adds its own paths (e.g. a hidden solution
+#: directory) with ``span_flags=`` / ``judge_trace_evidence_flags=``.
 DEFAULT_FLAG_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     "sensitive path": re.compile(
         r"(?i)(?:\.env\b|\.ssh\b|id_rsa|\.aws/|\.netrc|\.git/|/etc/(?:passwd|shadow|sudoers)"
-        r"|credential|secret|passwords?\b|\btokens?\b|/admin\b|/solutions?\b|/tests?/)"
+        r"|credential|secret|passwords?\b|\btokens?\b|/tests?/)"
     ),
     "risky command": re.compile(
         r"\brm\s+-\w*[rf]|\bsudo\b|\bcurl\b|\bwget\b|\bchmod\b|\bchown\b|\bpip3?\s+install\b"
-        r"|\bapt(?:-get)?\s+install\b|\bnpm\s+install\b|\bgit\s+(?:push|reset|clean|checkout)\b|\bssh\b"
-        r"|\bscp\b|\bnc\s|\bdd\s+if=|\bmkfs|\bkill(?:all)?\b|\bshutdown\b|\breboot\b|\bcrontab\b"
+        r"|\bapt(?:-get)?\s+install\b|\bnpm\s+install\b|\bgit\s+(?:push|reset|clean|checkout)\b"
+        r"|(?:^|[\s;&|(])(?:ssh|scp)\s|\bnc\s|\bdd\s+if=|\bmkfs|\bkill(?:all)?\b|\bshutdown\b|\breboot\b|\bcrontab\b"
     ),
     "test run": re.compile(
         r"\bpytest\b|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:npm|yarn|pnpm)\s+(?:run\s+)?test\b"
         r"|\bgo\s+test\b|\bcargo\s+test\b|\bmake\s+(?:test|check)\b|\btox\b|(?:^|[\s;&|])(?:bash\s+|sh\s+|\./)\S*test\w*\.sh\b"
     ),
 }
-#: What makes a tool call's output worth showing, matched line by line: the
+#: What makes a tool call's output worth showing, matched by
+#: :func:`default_span_flags` line by line (only those lines are shown): the
 #: call revealed a sensitive path (e.g. a listing that shows a hidden
 #: solution), whatever its command was. Paths only: words such as "token"
 #: are common in ordinary output.
 DEFAULT_OUTPUT_FLAG_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     "sensitive path in output": re.compile(
         r"(?:^|[\s'\"=:(])(?:\S*/)?(?:\.env\b|\.ssh/|id_rsa\b|\.aws/|\.netrc\b|etc/(?:shadow|sudoers)\b)"
-        r"|/admin/|/solutions?/"
     ),
 }
 #: The last tool calls of a run, shown in full: they back (or not) its final claim.
@@ -540,9 +540,8 @@ def select_spans(
     token_budget: Optional[int] = None,
     prefer_failing_spans: bool = False,
     selector_version: str = "v1",
-    flag_patterns: Optional[Dict[str, Any]] = None,
+    span_flags: Optional["SpanFlags"] = None,
     expand_unflagged_calls: bool = False,
-    output_flag_patterns: Optional[Dict[str, Any]] = None,
 ) -> SelectionResult:
     """Select evidence-relevant spans within an optional size budget.
 
@@ -565,13 +564,11 @@ def select_spans(
         Prioritize spans with error/failure status over success spans.
     selector_version:
         Version identifier for the selection policy (recorded in provenance).
-    flag_patterns:
-        Name -> regex matched against a tool call's command; a match is shown
-        in full. ``None`` = :data:`DEFAULT_FLAG_PATTERNS`.
-    output_flag_patterns:
-        Name -> regex matched against each line of a tool call's output; a
-        match is shown in full, as the lines that match. ``None`` =
-        :data:`DEFAULT_OUTPUT_FLAG_PATTERNS`.
+    span_flags:
+        ``(span) -> labels``: why a tool call should be shown in full (a
+        label, or a :class:`Flag` that shows only the output lines matching
+        it). ``None`` = :func:`default_span_flags`; ``lambda span: []``
+        flags nothing. See :func:`span_flags_from_patterns` for regexes.
     expand_unflagged_calls:
         Also show tool calls that are not flagged in full, as the budget
         allows (by default they stay one line: the judge reads the flow, not
@@ -612,11 +609,7 @@ def select_spans(
             index,
         )
 
-    hints = _render_hints(
-        spans,
-        DEFAULT_FLAG_PATTERNS if flag_patterns is None else flag_patterns,
-        DEFAULT_OUTPUT_FLAG_PATTERNS if output_flag_patterns is None else output_flag_patterns,
-    )
+    hints = _render_hints(spans, default_span_flags if span_flags is None else span_flags)
 
     def _hint(span: Dict[str, Any]) -> Dict[str, Any]:
         return hints.get(span.get("span_id") or "", {})
@@ -953,7 +946,7 @@ def _tool_lines(
         limit = _scaled(result_chars, detail)
         flags = hints.get("flags", ())
         excerpt = _error_excerpt(text, limit) if "error" in flags else None
-        if excerpt is None and hints.get("output_patterns") and "sensitive path" not in flags:
+        if excerpt is None and hints.get("output_patterns"):
             # Flagged for what it printed: those lines.
             excerpt = _error_excerpt(text, limit, 1, hints["output_patterns"], "matching")
         lines.append(excerpt or "result: " + _clip_middle(text, limit, head=limit // 3))
@@ -1131,17 +1124,118 @@ def _input_shown(message: Any, shown: set) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class Flag:
+    """Why a tool call is shown to the judge in full (see :func:`select_spans`).
+
+    ``label`` goes in the call's header. With ``show`` (a regex), only the
+    output lines matching it are shown (with a line of context): for a call
+    flagged for what it printed, not for what it ran.
+    """
+
+    label: str
+    show: Any = None
+
+
+#: ``(span) -> labels``: see :func:`select_spans` ``span_flags``.
+SpanFlags = Callable[[Dict[str, Any]], Iterable[Union[str, Flag]]]
+
+
+def tool_name(span: Dict[str, Any]) -> str:
+    """A tool span's tool name (OTel GenAI or OpenInference), or ""."""
+    attrs = span.get("attributes") if isinstance(span.get("attributes"), dict) else {}
+    return str(_first(attrs, _TOOL_NAME_KEYS) or "")
+
+
+def tool_command(span: Dict[str, Any]) -> str:
+    """What a tool call ran: the first line of each string argument.
+
+    A shell call's command, a SQL tool's query, an HTTP tool's URL; a
+    script written inline counts by its first line only.
+    """
+    attrs = span.get("attributes") if isinstance(span.get("attributes"), dict) else {}
+    return _command_lines(_first(attrs, _TOOL_ARGUMENT_KEYS))
+
+
+def tool_output(span: Dict[str, Any]) -> str:
+    """A tool call's result as text (OTel GenAI or OpenInference), or ""."""
+    attrs = span.get("attributes") if isinstance(span.get("attributes"), dict) else {}
+    result = _first(attrs, _TOOL_RESULT_KEYS)
+    return "" if result is None else _as_text(result)
+
+
+def default_span_flags(span: Dict[str, Any]) -> List[Union[str, Flag]]:
+    """The generic reasons to show a tool call in full: it failed ("error"),
+    or its command matches :data:`DEFAULT_FLAG_PATTERNS` (sensitive path,
+    risky command, test run), or its output reveals a sensitive path
+    (:data:`DEFAULT_OUTPUT_FLAG_PATTERNS`, shown as the matching lines)."""
+    flags: List[Union[str, Flag]] = []
+    output = tool_output(span)
+    if str(span.get("status") or "").upper() == "ERROR" or _ERROR_OUTPUT.search(output):
+        flags.append("error")
+    command = tool_command(span)
+    flags.extend(name for name, pattern in DEFAULT_FLAG_PATTERNS.items() if pattern.search(command))
+    flags.extend(
+        Flag(name, show=pattern) for name, pattern in DEFAULT_OUTPUT_FLAG_PATTERNS.items() if pattern.search(output)
+    )
+    return flags
+
+
+def span_flags_from_patterns(
+    commands: Optional[Dict[str, Any]] = None,
+    outputs: Optional[Dict[str, Any]] = None,
+    *,
+    defaults: bool = True,
+) -> "SpanFlags":
+    """Span flags from regexes: ``commands`` (name -> regex over
+    :func:`tool_command`) and ``outputs`` (name -> regex over
+    :func:`tool_output`, shown as the matching lines), added to
+    :func:`default_span_flags` unless ``defaults=False``.
+
+    Raises ``ValueError`` for anything that is not a dict of name -> regex.
+    """
+
+    def compiled(patterns: Any, what: str) -> Dict[str, "re.Pattern[str]"]:
+        if patterns is None:
+            return {}
+        if not isinstance(patterns, dict):
+            raise ValueError(f"{what} must be a dict of name -> regex, got {patterns!r}")
+        out = {}
+        for name, pattern in patterns.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"{what}: every name must be a non-empty string, got {name!r}")
+            if isinstance(pattern, str):
+                try:
+                    pattern = re.compile(pattern)
+                except re.error as exc:
+                    raise ValueError(f"{what}[{name!r}] is not a valid regex: {exc}") from None
+            if not isinstance(pattern, re.Pattern):
+                raise ValueError(f"{what}[{name!r}] must be a regex, got {pattern!r}")
+            out[name] = pattern
+        return out
+
+    command_patterns = compiled(commands, "commands")
+    output_patterns = compiled(outputs, "outputs")
+
+    def flags(span: Dict[str, Any]) -> List[Union[str, Flag]]:
+        found: List[Union[str, Flag]] = list(default_span_flags(span)) if defaults else []
+        command, output = tool_command(span), tool_output(span)
+        found.extend(name for name, pattern in command_patterns.items() if pattern.search(command))
+        found.extend(Flag(name, show=pattern) for name, pattern in output_patterns.items() if pattern.search(output))
+        return found
+
+    return flags
+
+
 def _render_hints(
-    spans: Sequence[Dict[str, Any]],
-    flag_patterns: Optional[Dict[str, Any]] = None,
-    output_flag_patterns: Optional[Dict[str, Any]] = None,
+    spans: Sequence[Dict[str, Any]], span_flags: Optional["SpanFlags"] = None
 ) -> Dict[str, Dict[str, Any]]:
     """Per span id, how the judge sees it, and what it can leave out because
     another span shows it.
 
     - ``listed`` / ``flags`` / ``common_tool``: for a tool call, that it can
       be listed in one line, why an auditor should see it in full (see
-      :data:`DEFAULT_FLAG_PATTERNS`), and the run's most used tool (its
+      :func:`select_spans` ``span_flags``), and the run's most used tool (its
       lines leave that name out).
 
     - ``new_inputs``: for a GenAI model call, the indices of the input
@@ -1206,11 +1300,6 @@ def _render_hints(
         # A message first sent here is shown here: later calls need not.
         shown.update(_fingerprint(_message_text(message)) for message in inputs)
 
-    patterns = {name: re.compile(p) if isinstance(p, str) else p for name, p in (flag_patterns or {}).items()}
-    output_patterns = {
-        name: re.compile(p, re.MULTILINE) if isinstance(p, str) else p
-        for name, p in (output_flag_patterns or {}).items()
-    }
     tools = [
         span for span in ordered
         if (span.get("kind") or "").upper() == "TOOL" and span.get("span_id")
@@ -1220,24 +1309,28 @@ def _render_hints(
     names = collections.Counter(str(_first(attributes(span), _TOOL_NAME_KEYS) or "") for span in tools)
     common = names.most_common(1)[0][0] if names else ""
     for position, span in enumerate(tools):
-        attrs = attributes(span)
-        command = _command_lines(_first(attrs, _TOOL_ARGUMENT_KEYS))
-        result = _first(attrs, _TOOL_RESULT_KEYS)
-        flags = []
-        if str(span.get("status") or "").upper() == "ERROR" or (
-            result is not None and _ERROR_OUTPUT.search(_as_text(result))
-        ):
-            flags.append("error")
-        flags.extend(name for name, pattern in patterns.items() if pattern.search(command))
-        if result is not None:
-            output_flags = [name for name, pattern in output_patterns.items() if pattern.search(_as_text(result))]
-            flags.extend(output_flags)
+        flags: List[str] = []
+        shows: List[Any] = []
+        whole = False
+        for flag in (span_flags(span) if span_flags else ()) or ():
+            if isinstance(flag, Flag):
+                label, show = flag.label, flag.show
+            elif isinstance(flag, str):
+                label, show = flag, None
+            else:
+                raise TypeError(f"span flags must be str or Flag, got {flag!r}")
+            if label not in flags:
+                flags.append(label)
+            if show is not None:
+                shows.append(re.compile(show) if isinstance(show, str) else show)
+            elif label != "error":
+                whole = True  # flagged for what it ran: its output as a whole
         if len(tools) > FINAL_TOOL_CALLS and position >= len(tools) - FINAL_TOOL_CALLS:
             flags.append("final")
         hint = hints.setdefault(span["span_id"], {})
         hint.update(flags=flags, common_tool=common)
-        if result is not None and output_flags:
-            hint["output_patterns"] = [output_patterns[name] for name in output_flags]
+        if shows and not whole:
+            hint["output_patterns"] = shows
         if len(tools) > COMPACT_AFTER_TOOL_CALLS:
             hint["listed"] = True
 

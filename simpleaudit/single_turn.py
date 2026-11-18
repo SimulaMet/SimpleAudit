@@ -298,7 +298,8 @@ class SingleTurnAuditor(ModelAuditor):
             },
             params=params,
             evidence_spans=evidence_spans,
-            evidence_budget=self.judge_evidence_budget,
+            evidence_budget=self.judge_trace_evidence_budget,
+            evidence_options=self._evidence_options,
         )
 
     def _judge_spec(self, context: Dict[str, Any]) -> tuple:
@@ -656,7 +657,8 @@ class SingleTurnAuditor(ModelAuditor):
                         agentic_evaluation=resolved_agentic,
                         agentic_guidance=resolved_guidance,
                         require_content=self.empty_response == "error",
-                        evidence_budget=self.judge_evidence_budget,
+                        evidence_budget=self.judge_trace_evidence_budget,
+                        evidence_options=self._evidence_options,
                     )
                 judge_input_tokens += j_in
                 judge_output_tokens += j_out

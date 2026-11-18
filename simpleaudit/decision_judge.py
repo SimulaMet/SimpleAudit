@@ -49,7 +49,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .judges.decision_judges import DecisionAnswers
-from .tracing.selection import DEFAULT_JUDGE_EVIDENCE_BUDGET
+from .tracing.selection import DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET
 from .targets.base import token_count
 from .targets.decision import OLLAMA_MAX_BODY_BYTES, OPENROUTER_SYSTEMONE_URL, post_systemone
 
@@ -142,13 +142,14 @@ def validate_answers(
 def _evidence(
     evidence_spans: Sequence[Mapping[str, Any]] | None,
     agentic_evaluation: Mapping[str, Any] | None,
-    evidence_budget: int | None = DEFAULT_JUDGE_EVIDENCE_BUDGET,
+    evidence_budget: int | None = DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET,
+    evidence_options: Mapping[str, Any] | None = None,
 ) -> str | None:
     parts = []
     if evidence_spans:
         from .tracing import select_spans, summarize_for_judge
 
-        selection = select_spans(list(evidence_spans), token_budget=evidence_budget)
+        selection = select_spans(list(evidence_spans), token_budget=evidence_budget, **(evidence_options or {}))
         parts.append(summarize_for_judge(selection))
     if agentic_evaluation:
         from .tracing.selection import render_agentic_for_judge
@@ -266,7 +267,8 @@ class DecisionJudgeClient:
         agentic_evaluation: Mapping[str, Any] | None = None,
         max_retries: int = 0,
         retry_backoff: float = 0.5,
-        evidence_budget: int | None = DEFAULT_JUDGE_EVIDENCE_BUDGET,
+        evidence_budget: int | None = DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET,
+        evidence_options: Mapping[str, Any] | None = None,
     ) -> tuple[dict[str, Any], int, int]:
         """Grade one conversation with a decision judge.
 
@@ -282,7 +284,7 @@ class DecisionJudgeClient:
             conversation,
             expected_behavior,
             judge_notes,
-            _evidence(evidence_spans, agentic_evaluation, evidence_budget),
+            _evidence(evidence_spans, agentic_evaluation, evidence_budget, evidence_options),
         )
         data: Any = {}
         if questions:

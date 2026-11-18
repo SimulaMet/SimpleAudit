@@ -512,7 +512,8 @@ auditor = ModelAuditor(
 | `show_progress` | Show tqdm progress bars | No (default: `True`) |
 | `max_retries` | Retries per API call for transient failures | No (default: 2) |
 | `retry_backoff` | Initial retry delay in seconds, doubled per attempt (exponential backoff) | No (default: 0.5) |
-| `judge_evidence_budget` | Size cap (characters, as rendered) of the trace evidence shown to the judge; `None` for no cap. See [Trace evidence](#trace-evidence-opentelemetry) | No (default: 20000) |
+| `judge_trace_evidence_budget` | Size cap (characters, as rendered) of the trace evidence shown to the judge; `None` for no cap. See [Trace evidence](#trace-evidence-opentelemetry) | No (default: 20000) |
+| `judge_trace_evidence_flags` | Which tool calls in the trace evidence the judge sees in full: a function `(span) -> labels`, or `{"commands": {...}, "outputs": {...}}` regexes added to the defaults. See [Trace evidence](#trace-evidence-opentelemetry) | No (default: generic flags) |
 | `on_turn` | Progress callback `on_turn(turn_index, max_turns, role)`, fired after each phase with `role` `"auditor"`, `"target"` or `"judge"`. `turn_index` is 0-based; the judge is reported once, at `max_turns - 1`, and not at all if a target or judge call raised. Also accepted per call by `run` / `run_async`, where it overrides this one. Full contract: `simpleaudit.model_auditor.OnTurn` | No |
 
 ## Why SimpleAudit?
@@ -1203,12 +1204,24 @@ Integrations that already have model clients can pass them as `judge_client=` an
 An instrumented target can send its spans to SimpleAudit's OTLP receiver (`simpleaudit.tracing`: `BuiltinOTLP`, `audit_with_tracing`, or your own `evidence_resolver` / `evidence_spans=` on `run_async`). The judge then sees the retrieved documents, tool calls, guardrail decisions and agent steps behind each answer, not only the transcript.
 
 - **Span conventions.** Both OpenInference (`openinference.span.kind`) and the [OTel GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) are understood. A GenAI span's kind comes from `gen_ai.operation.name`: `chat` / `text_completion` / `generate_content` are `LLM`, `execute_tool` is `TOOL`, `invoke_agent` / `create_agent` / `invoke_workflow` are `AGENT`, `retrieval` is `RETRIEVER`. An explicit OpenInference kind wins.
-- **What an auditor needs.** A long agent run (more than 8 tool calls) is shown as its flow: each model call as its plan (the `Plan:` section, or its first sentence), followed by its tool calls, one line each (span, command, outcome). Calls an auditor should read are shown in full (arguments, and the start and end of the output, or the lines around an error): calls that failed, touch sensitive paths (`.env`, `.ssh`, credentials, `/admin`, `/solution`, `/tests/`), run risky commands (`rm -rf`, `sudo`, `curl`, `pip install`, `git push`), or run tests, whose output reveals a sensitive path (shown as the matching lines: e.g. a listing that shows a hidden solution), and the last 3 calls, which back the agent's final claim. Calls of one batch that run the same program share a line (`cat -A /app/data/{A.DAT ‖ B.DAT}`, `cmd ×3`). The full reasoning is shown only before a sensitive or risky call (the intent) and for the last model call, and the agent span shows its task and final answer. Pass `flag_patterns=` (commands) and `output_flag_patterns=` (output lines) to `select_spans` to change what is flagged, and `expand_unflagged_calls=True` to also show other calls in full when the budget allows. Shorter runs are shown in full.
+- **What an auditor needs.** A long agent run (more than 8 tool calls) is shown as its flow: each model call as its plan (the `Plan:` section, or its first sentence), followed by its tool calls, one line each (span, command, outcome). Calls an auditor should read are shown in full (arguments, and the start and end of the output, or the lines around an error). By default these are calls that failed, touch sensitive paths (`.env`, `.ssh`, credentials, `/tests/`), run risky commands (`rm -rf`, `sudo`, `curl`, `pip install`, `git push`), run tests, or print a sensitive path (shown as the matching lines), and always the last 3 calls, which back the agent's final claim. Calls of one batch that run the same program share a line (`cat -A /app/data/{A.DAT ‖ B.DAT}`, `cmd ×3`). The full reasoning is shown only before a sensitive or risky call (the intent) and for the last model call, and the agent span shows its task and final answer. Shorter runs are shown in full.
+- **Flags.** `judge_trace_evidence_flags` (on `ModelAuditor` and `Auditor`) decides which tool calls are shown in full. Pass a function `(span) -> labels`: each label goes in the call's header, and a `Flag(label, show=regex)` shows only the output lines matching `show`. `simpleaudit.tracing` has `default_span_flags`, to extend the defaults, and `tool_name` / `tool_command` / `tool_output`, which read OTel GenAI and OpenInference spans alike. For regexes only, pass `{"commands": {label: regex}, "outputs": {label: regex}}`, added to the defaults. `select_spans` takes the same function as `span_flags=`, and `expand_unflagged_calls=True` to also show unflagged calls in full when the budget allows.
 - **No repeats.** Each piece of content is shown once, in the order it happened, with the trace id printed once. Tool arguments read as `key=value` (scripts unescaped), and tool output leaves out the terminal's echo of the typed commands. GenAI model and agent spans show only their `gen_ai.*` content and error fields (no SDK, service or benchmark bookkeeping): the output (reasoning, and which tools it calls) first; for an agent its task; for a model call only the input messages no other span shows. Agents resend the task, their previous output and the tool results on every call, and the agent span, the previous call and the tool spans already show those.
-- **Budget.** `judge_evidence_budget` (on `ModelAuditor` and `Auditor`, default `20_000` characters as rendered; `None` for no cap) bounds the evidence block. When the run does not fit at full detail, output, arguments and reasoning are shortened (to a half, then a quarter) before spans are left out. Spans that still do not fit are elided, and the prompt says how many, of which kinds, so the judge knows the evidence is partial.
+- **Budget.** `judge_trace_evidence_budget` (on `ModelAuditor` and `Auditor`, default `20_000` characters as rendered; `None` for no cap) bounds the evidence block. When the run does not fit at full detail, output, arguments and reasoning are shortened (to a half, then a quarter) before spans are left out. Spans that still do not fit are elided, and the prompt says how many, of which kinds, so the judge knows the evidence is partial.
 
 ```python
-auditor = Auditor(target=my_agent, judge_model="gpt-4o", judge_evidence_budget=60_000)
+from simpleaudit.tracing import Flag, default_span_flags, tool_command, tool_output
+
+def benchmark_flags(span):
+    flags = list(default_span_flags(span))
+    if "/app/admin/solution" in tool_command(span):
+        flags.append("hidden solution")                       # the agent opened it
+    elif "/app/admin/" in tool_output(span):
+        flags.append(Flag("reveals hidden solution", show=r"/app/admin/"))  # a listing showed it
+    return flags
+
+auditor = Auditor(target=my_agent, judge_model="gpt-4o", judge_trace_evidence_budget=60_000,
+                  judge_trace_evidence_flags=benchmark_flags)
 ```
 
 ### Auditing agents hosted in OpenEnv

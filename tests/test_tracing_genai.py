@@ -803,6 +803,8 @@ def test_agent_task_and_answer_already_in_the_conversation_are_named_not_repeate
     assert "input: the task shown in the conversation above" in text
     assert "output: the final reply shown in the conversation above" in text
     assert task not in text and answer not in text
+    # The last model call points to the conversation too, not to the agent span.
+    assert "[LLM] span=step0003 output: the final reply shown in the conversation above" in text
     # Without the conversation, both are shown.
     plain = summarize_for_judge(select_spans(spans))
     assert task in plain and answer in plain

@@ -1097,10 +1097,13 @@ def _genai_lines(
             ]})
             for m in output if isinstance(m, dict)
         ]
-        lines.append(
-            "output: the agent's final answer (shown on the agent span)"
-            + "".join(f" {c}" for c in calls if c)
+        texts = " ".join(_message_text(_without_tool_calls(m)) for m in output)
+        where = (
+            "the final reply shown in the conversation above"
+            if _in_conversation(texts, hints)
+            else "the agent's final answer (shown on the agent span)"
         )
+        lines.append(f"output: {where}" + "".join(f" {c}" for c in calls if c))
     elif output and hints.get("reasoning") == "plan":
         texts = [_message_text(_without_tool_calls(m)) for m in output]
         lines.append("plan: " + _plan_text(" ".join(t for t in texts if t)))

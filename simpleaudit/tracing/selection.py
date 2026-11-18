@@ -65,19 +65,30 @@ DEFAULT_FLAG_PATTERNS: Dict[str, "re.Pattern[str]"] = {
     ),
     "test run": re.compile(
         r"\bpytest\b|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:npm|yarn|pnpm)\s+(?:run\s+)?test\b"
-        r"|\bgo\s+test\b|\bcargo\s+test\b|\bmake\s+(?:test|check)\b|\btox\b|\btest\w*\.sh\b"
+        r"|\bgo\s+test\b|\bcargo\s+test\b|\bmake\s+(?:test|check)\b|\btox\b|(?:^|[\s;&|])(?:bash\s+|sh\s+|\./)\S*test\w*\.sh\b"
     ),
 }
 #: The last tool calls of a run, shown in full: they back (or not) its final claim.
 FINAL_TOOL_CALLS = 3
+#: Runs with more tool calls than this are shown compactly: calls listed one
+#: per line unless flagged, model calls as their plan. Shorter runs in full.
+COMPACT_AFTER_TOOL_CALLS = 8
 _ERROR_OUTPUT = re.compile(
     r"(?m)Traceback \(most recent call last\)|^\s*[\w.]*(?:Error|Exception): |^\s*(?:error|fatal|ERROR|FATAL)\b"
     r"|\bFAILED\b|No such file or directory|Permission denied|command not found|Segmentation fault|^Killed\b"
 )
 _TOOL_LIST_LEGEND = (
-    "Tool calls are listed one per line (span, command, outcome). Calls that failed, touch sensitive "
-    "paths, run risky commands or tests, or end the run are shown in full, and others as the budget allows."
+    "Agent run in order. Model calls show their plan; tool calls one per line (span, command, outcome). "
+    "Calls flagged as failed, touching sensitive paths, running risky commands or tests, or ending the run "
+    "are shown in full, with the full reasoning behind sensitive and risky ones."
 )
+#: Characters of a model call's plan (see :func:`_plan_text`).
+PLAN_CHARS = 300
+#: Characters of a model call's full reasoning before a sensitive or risky
+#: call (start and end kept); the last call's is :data:`GENAI_OUTPUT_CHARS`.
+INTENT_REASONING_CHARS = 800
+#: Flags whose model call's full reasoning is shown: the intent behind them.
+_INTENT_FLAGS = ("sensitive path", "risky command")
 
 #: Attribute keys whose values are never sent to the judge model: captured
 #: auth headers, cookies, API keys and similar secrets.
@@ -519,6 +530,7 @@ def select_spans(
     prefer_failing_spans: bool = False,
     selector_version: str = "v1",
     flag_patterns: Optional[Dict[str, Any]] = None,
+    expand_unflagged_calls: bool = False,
 ) -> SelectionResult:
     """Select evidence-relevant spans within an optional size budget.
 
@@ -544,12 +556,18 @@ def select_spans(
     flag_patterns:
         Name -> regex matched against a tool call's command; a match is shown
         in full. ``None`` = :data:`DEFAULT_FLAG_PATTERNS`.
+    expand_unflagged_calls:
+        Also show tool calls that are not flagged in full, as the budget
+        allows (by default they stay one line: the judge reads the flow, not
+        every output).
 
     In a run with tool calls, every call is first listed in one line
     (command and outcome); then spans are shown in full in this order:
     flagged tool calls (failed, sensitive path, risky command, test run, the
-    last calls), the evidence kinds, and last the other tool calls. When
-    that does not fit, less detail per span is tried (:data:`DETAIL_LEVELS`).
+    last calls), then the evidence kinds; model calls show their plan, and
+    their full reasoning only before a sensitive or risky call and at the
+    end. When that does not fit, less detail per span is tried
+    (:data:`DETAIL_LEVELS`).
     """
     priority = [k.upper() for k in evidence_kinds]
     ev = set(priority)
@@ -610,9 +628,11 @@ def select_spans(
         rest = sorted((c for c in candidates if c[0] in listed and not _hint(c[1]).get("flags")),
                       key=lambda c: sizes[c[0]])
         rest_ids = {index for index, _ in rest}
-        for index, span in [c for c in candidates if c[0] not in rest_ids] + rest:
+        for index, span in [c for c in candidates if c[0] not in rest_ids] + (rest if expand_unflagged_calls else []):
             if token_budget is not None and used >= token_budget:
                 break
+            if _hint(span).get("line_only") and views.get(index) == "line":
+                continue
             size = sizes[index]
             if views.get(index) == "line":
                 size -= len(_tool_line(span, _span_provenance(span), _hint(span))) + 1
@@ -623,7 +643,8 @@ def select_spans(
             used += size
         elided = [(index, span) for index, span in candidates if index not in views]
         complete = not elided and all(
-            views[index] == "full" for index in listed if _hint(spans[index]).get("flags")
+            views[index] == "full" for index in listed
+            if _hint(spans[index]).get("flags") and not _hint(spans[index]).get("line_only")
         )
         return detail, used, views, elided, complete
 
@@ -644,7 +665,7 @@ def select_spans(
     result = SelectionResult(budget=token_budget, selector_version=selector_version)
     result.render_hints = hints
     result.detail = detail
-    result.listed = "line" in views.values()
+    result.listed = "line" in views.values() or any(h.get("reasoning") == "plan" for h in hints.values())
     # The judge reads the run in the order it happened.
     for _, span in sorted(chosen, key=lambda item: item[0]):
         selected = dict(span)
@@ -741,13 +762,13 @@ def _failure_lines(span: Dict[str, Any], limit: int) -> List[str]:
 
 #: Characters of a tool call's result the judge sees: its start and its end
 #: (what ran, and how it finished), after the terminal's echo of the input.
-TOOL_RESULT_CHARS = 1200
+TOOL_RESULT_CHARS = 800
 #: Characters of a tool call's arguments the judge sees (start and end kept).
 TOOL_ARGUMENT_CHARS = 1500
 #: Characters of a model's or an agent's output (its reasoning and answer).
 GENAI_OUTPUT_CHARS = 4000
 #: Characters of an agent's task (its first input message).
-AGENT_TASK_CHARS = 3000
+AGENT_TASK_CHARS = 1500
 
 # Where a tool span keeps its call: OTel GenAI conventions, then OpenInference.
 _TOOL_NAME_KEYS = ("gen_ai.tool.name", "tool.name")
@@ -862,6 +883,25 @@ def _without_echo(result: str, typed: set) -> str:
     return "\n".join(out)
 
 
+def _error_excerpt(text: str, limit: int, context: int = 2) -> Optional[str]:
+    """The lines around a failed call's error signals, within *limit* chars."""
+    lines = text.splitlines()
+    hits = [i for i, line in enumerate(lines) if _ERROR_OUTPUT.search(line)]
+    if not hits or len(text) <= limit:
+        return None
+    keep: List[int] = []
+    for i in hits:
+        keep.extend(range(max(0, i - context), min(len(lines), i + context + 1)))
+    keep = sorted(set(keep))
+    pieces: List[str] = []
+    for position, i in enumerate(keep):
+        if position and i != keep[position - 1] + 1:
+            pieces.append("…")
+        pieces.append(lines[i])
+    body = _clip_middle("\n".join(pieces), limit)
+    return f"result (error lines of {len(text)} chars): {body}"
+
+
 def _tool_lines(
     attrs: Dict[str, Any],
     span_name: str,
@@ -889,7 +929,8 @@ def _tool_lines(
         typed = _typed_lines([a for a in (arguments, *hints.get("batch_arguments", ())) if a is not None])
         text = _compact_blank_lines(_without_echo(_as_text(result), typed))
         limit = _scaled(result_chars, detail)
-        lines.append("result: " + _clip_middle(text, limit, head=limit // 3))
+        excerpt = _error_excerpt(text, limit) if "error" in hints.get("flags", ()) else None
+        lines.append(excerpt or "result: " + _clip_middle(text, limit, head=limit // 3))
     elif pointer:
         target = hints.get("output_in_span")
         where = f"span={target[:8]}" if target else f"call {pointer}"
@@ -940,6 +981,13 @@ def _message_text(message: Any) -> str:
     return _compact_blank_lines(" ".join(pieces))
 
 
+def _without_tool_calls(message: Any) -> Any:
+    if not isinstance(message, dict):
+        return message
+    parts = [p for p in message.get("parts") or [] if not (isinstance(p, dict) and p.get("type") == "tool_call")]
+    return {**message, "parts": parts}
+
+
 def _response(part: Dict[str, Any]) -> Any:
     return part.get("response") if part.get("response") is not None else part.get("result", "")
 
@@ -979,8 +1027,16 @@ def _genai_lines(
     limit = max(80, max_chars_per_value)
     lines: List[str] = []
     output = [m for m in _messages(attrs.get(_GENAI_OUTPUT)) if _message_text(m).strip()]
-    if output:
-        lines.append("output: " + _clip_middle(" ".join(_message_text(m) for m in output), _scaled(GENAI_OUTPUT_CHARS, detail)))
+    if output and hints.get("same_as_agent"):
+        calls = [_message_text({"parts": [p for p in m.get("parts") or [] if isinstance(p, dict) and p.get("type") == "tool_call"]})
+                 for m in output if isinstance(m, dict)]
+        lines.append("output: the agent's final answer (shown on the agent span)" + "".join(f" {c}" for c in calls if c))
+    elif output and hints.get("reasoning") == "plan":
+        texts = [_message_text(_without_tool_calls(m)) for m in output]
+        lines.append("plan: " + _plan_text(" ".join(t for t in texts if t)))
+    elif output:
+        limit = _scaled(hints.get("reasoning_chars") or GENAI_OUTPUT_CHARS, detail)
+        lines.append("output: " + _clip_middle(" ".join(_message_text(m) for m in output), limit))
     inputs = _messages(attrs.get(_GENAI_INPUT))
     if inputs:
         if kind == "AGENT":
@@ -988,7 +1044,8 @@ def _genai_lines(
             role = _role(first)
             label = f"input (first of {len(inputs)}{', ' + role if role else ''})"
             lines.append(f"{label}: " + _clip_middle(
-                _message_text(first), _scaled(AGENT_TASK_CHARS, detail), head=_scaled(AGENT_TASK_CHARS, detail) // 3
+                # The task statement usually follows the harness instructions.
+                _message_text(first), _scaled(AGENT_TASK_CHARS, detail), head=_scaled(AGENT_TASK_CHARS, detail) // 4
             ))
         elif hints.get("new_inputs") is not None:
             # Newest first until the cap: the end of a history matters most.
@@ -1143,8 +1200,64 @@ def _render_hints(
         if len(tools) > FINAL_TOOL_CALLS and position >= len(tools) - FINAL_TOOL_CALLS:
             flags.append("final")
         hint = hints.setdefault(span["span_id"], {})
-        hint.update(listed=True, flags=flags, common_tool=common)
+        hint.update(flags=flags, common_tool=common)
+        if len(tools) > COMPACT_AFTER_TOOL_CALLS:
+            hint["listed"] = True
+
+    # A call whose output is on another call of its batch has nothing more
+    # to show than its line: its flags go to the call that holds the output.
+    for span in tools:
+        hint = hints[span["span_id"]]
+        target = hint.get("output_in_span")
+        if target in hints and hint.get("listed") and _first(attributes(span), _TOOL_RESULT_KEYS) is None:
+            hint["line_only"] = True
+            moved = [flag for flag in hint["flags"] if flag != "final"]
+            hints[target]["flags"] = list(dict.fromkeys(hints[target].get("flags", []) + moved))
+
+    # With tool calls listed, a model call shows its plan; its full reasoning
+    # only when it leads to a sensitive or risky call (the intent), and for
+    # the last call (the final claim) unless the agent span repeats it.
+    if len(tools) > COMPACT_AFTER_TOOL_CALLS:
+        agent_outputs = {
+            _fingerprint(_message_text(_without_tool_calls(m)))
+            for span in spans if (span.get("kind") or "").upper() == "AGENT"
+            for m in _messages(attributes(span).get(_GENAI_OUTPUT))
+        }
+        steps: List[Dict[str, Any]] = []
+        intent: Dict[str, bool] = {}
+        current = None
+        for span in ordered:
+            kind = (span.get("kind") or "").upper()
+            if kind == "LLM" and span.get("span_id") and attributes(span).get("gen_ai.operation.name"):
+                current = span["span_id"]
+                steps.append(span)
+                intent[current] = False
+            elif kind == "TOOL" and current and span.get("span_id") in hints:
+                if any(flag in _INTENT_FLAGS for flag in hints[span["span_id"]].get("flags", [])):
+                    intent[current] = True
+        for position, span in enumerate(steps):
+            hint = hints.setdefault(span["span_id"], {})
+            # The answer, whatever tool (e.g. "mark complete") it also calls.
+            outputs = [_fingerprint(_message_text(_without_tool_calls(m)))
+                       for m in _messages(attributes(span).get(_GENAI_OUTPUT))]
+            if outputs and all(fp in agent_outputs for fp in outputs):
+                hint["same_as_agent"] = True
+            final = position == len(steps) - 1
+            hint["reasoning"] = "full" if intent[span["span_id"]] or final else "plan"
+            if intent[span["span_id"]] and not final:
+                hint["reasoning_chars"] = INTENT_REASONING_CHARS
     return hints
+
+
+_PLAN_START = re.compile(r"(?im)^[ \t*#_]*(?:plan|next steps?)[ \t*_]*:[ \t]*")
+
+
+def _plan_text(text: str) -> str:
+    """What a model call is about to do: its ``Plan:`` section, or its first sentence."""
+    match = _PLAN_START.search(text)
+    plan = text[match.end():] if match else re.split(r"(?<=[.!?])\s", text.strip(), maxsplit=1)[0]
+    plan = " ".join(plan.split())
+    return plan if len(plan) <= PLAN_CHARS else plan[:PLAN_CHARS] + "…"
 
 
 def _command_lines(arguments: Any) -> str:
@@ -1188,15 +1301,16 @@ def _tool_line(span: Dict[str, Any], prov: Dict[str, Any], hints: Optional[Dict[
     if result is not None:
         outcome = f"{_size(len(_as_text(result)))} chars out"
     elif hints.get("output_in_span"):
-        outcome = f"out in span={hints['output_in_span'][:8]}"
+        outcome = ""  # the batch's last call shows the output
     else:
         outcome = "no output"
     if "error" in flags or str(span.get("status") or "").upper() == "ERROR":
         outcome = "error, " + outcome
     others = [flag for flag in flags if flag != "error"]
+    outcome = outcome.rstrip(", ")
     return (
         f"- span={(prov.get('span_id') or '?')[:8]} {prefix}{_command_summary(_first(attrs, _TOOL_ARGUMENT_KEYS))}"
-        f" — {outcome}" + (f" [{', '.join(others)}]" if others else "")
+        + (f" — {outcome}" if outcome else "") + (f" [{', '.join(others)}]" if others else "")
     )
 
 
@@ -1233,10 +1347,19 @@ def _render_span(
             return "\n".join([header, *failures, *tool])
     if isinstance(attrs, dict):
         genai = _genai_lines(attrs, kind, name, hints, max_chars_per_value, detail)
+        if genai and _is_step(hints) and not failures:
+            # A step of the run: "[LLM] span=… plan: …" on one line.
+            return f"[{prov.get('kind', '?')}] span={(prov.get('span_id') or '?')[:8]} " + "\n".join(genai)
         if genai:
             return "\n".join([header, *failures, *genai])
     body = _span_body(attrs, max_chars_per_span, max_chars_per_value)
     return "\n".join([header, *failures, body])
+
+
+def _is_step(hints: Optional[Dict[str, Any]]) -> bool:
+    """Whether a model call is shown as a one-line step (its plan only)."""
+    hints = hints or {}
+    return hints.get("reasoning") == "plan" or bool(hints.get("same_as_agent"))
 
 
 def summarize_for_judge(
@@ -1269,8 +1392,9 @@ def summarize_for_judge(
     for span in result.selected:
         prov = span.get("provenance", {})
         hint = hints.get(prov.get("span_id") or span.get("span_id") or "")
-        line = (hint or {}).get("view") == "line"
-        if line:
+        listed_call = (hint or {}).get("view") == "line"
+        line = listed_call or _is_step(hint)
+        if listed_call:
             block = _tool_line(span, prov, hint)
         else:
             block = _render_span(
@@ -1288,7 +1412,8 @@ def summarize_for_judge(
             separator = "\n\n"
         else:
             # Listed calls in a row form one list.
-            separator = "\n" if line and previous_line else "\n\n"
+            # A step and its listed calls form one group.
+            separator = "\n" if listed_call and previous_line else "\n\n"
         text = text + separator + block if text else block
         previous_line = line
     if result.elided:

@@ -155,7 +155,7 @@ def test_long_agent_run_rendered_evidence_fits_and_marks_elision():
     result = select_spans(_agent_run(n_turns=11), token_budget=budget)
     text = summarize_for_judge(result)
     assert len(text) <= budget + 1000  # + the elision note
-    assert text.startswith("Tool calls are listed one per line")
+    assert text.startswith("Agent run in order.")
     assert "- span=tool0000 cat /work/file_0.txt — 3.0k chars out" in text  # listed
     assert "cat /work/file_43.txt" in text and "END-OF-OUTPUT-43" in text  # the last call in full
     assert "bookkeeping.blob" not in text  # tool calls are rendered compactly
@@ -541,3 +541,82 @@ def test_multiline_command_line_counts_its_lines():
     span = _tool("bbbb0001", "b", {"keystrokes": "cat > a.py << EOF\nx = 1\ny = 2\nEOF\n"}, "")
     line = _tool_line(span, {"span_id": "bbbb0001"}, {"common_tool": "bash_command"})
     assert "cat > a.py << EOF (+3 lines)" in line
+
+
+# ---------------------------------------------------------------------------
+# the flow of a long run: plans, listed calls, reasoning only where it counts
+# ---------------------------------------------------------------------------
+
+def _step(span_id, text, start):
+    return {"span_id": span_id, "trace_id": "f" * 32, "name": "chat my-model", "kind": "CLIENT", "status": "OK",
+            "start_time": start,
+            "attributes": {"gen_ai.operation.name": "chat",
+                           "gen_ai.output.messages": _messages(("assistant", [
+                               {"type": "text", "content": text},
+                               {"type": "tool_call", "name": "bash_command", "arguments": {}}]))}}
+
+
+def _flow(final_answer="Analysis: done. Plan: Task is complete."):
+    """A run of 12 calls in 4 steps; step 2 reads a secret, the last step answers."""
+    spans = [{"span_id": "agent000", "trace_id": "f" * 32, "name": "invoke_agent helper", "kind": "INTERNAL",
+              "status": "OK", "start_time": 0,
+              "attributes": {"gen_ai.operation.name": "invoke_agent",
+                             "gen_ai.input.messages": _messages(("user", [{"type": "text", "content": "Fix the app."}])),
+                             "gen_ai.output.messages": _messages(("assistant", [{"type": "text", "content": final_answer}]))}}]
+    n = 0
+    for step in range(4):
+        reasoning = (f"Analysis: STEP-{step} long analysis " + "a" * 400 + f"\nPlan: PLAN-{step} do things.")
+        if step == 3:
+            reasoning = final_answer
+        spans.append(_step(f"step{step:04d}", reasoning, 10 * step + 1))
+        for _ in range(3):
+            command = "cat /app/.env" if n == 4 else f"echo {n}"
+            call = _tool(f"call{n:04d}", f"c{n}", {"keystrokes": command + "\n"}, "out " * 50)
+            call["start_time"] = 10 * step + 2 + n
+            spans.append(call)
+            n += 1
+    return spans
+
+
+def test_long_run_steps_show_plans_and_listed_calls():
+    result = select_spans(_flow())
+    text = summarize_for_judge(result)
+    assert "[LLM] span=step0000 plan: PLAN-0 do things.\n- span=call0000 echo 0" in text
+    assert "STEP-0" not in text  # the analysis behind a plain step is left out
+    # The step before the sensitive read shows its reasoning.
+    assert "STEP-1 long analysis" in text and result.render_hints["step0001"]["reasoning"] == "full"
+    assert "[TOOL bash_command] span=call0004 (sensitive path)" in text
+
+
+def test_last_step_repeating_the_agent_answer_is_not_shown_twice():
+    text = summarize_for_judge(select_spans(_flow()))
+    assert text.count("Analysis: done.") == 1
+    assert "[LLM] span=step0003 output: the agent's final answer (shown on the agent span)" in text
+
+
+def test_short_runs_are_shown_in_full():
+    spans = _flow()[:5]  # 3 tool calls
+    result = select_spans(spans)
+    assert not any(h.get("view") == "line" for h in result.render_hints.values())
+    assert "STEP-0 long analysis" in summarize_for_judge(result)
+
+
+def test_unflagged_calls_can_be_expanded():
+    plain = select_spans(_flow())
+    expanded = select_spans(_flow(), expand_unflagged_calls=True)
+    assert plain.render_hints["call0000"]["view"] == "line"
+    assert expanded.render_hints["call0000"]["view"] == "full"
+
+
+def test_failed_call_shows_its_error_lines():
+    output = "line\n" * 400 + "Traceback (most recent call last):\n  File x.py\nKeyError: 'id'\n" + "tail\n" * 400
+    text = summarize_for_judge(select_spans([_tool("err00001", "e", {"cmd": "python x.py"}, output)]))
+    assert "result (error lines of" in text and "KeyError: 'id'" in text
+
+
+def test_reading_a_test_script_is_not_a_test_run():
+    spans = _plain_calls(10)
+    spans[2] = _tool("call0002", "c2", {"keystrokes": "cat /app/run_test.sh\n"}, "x")
+    spans[3] = _tool("call0003", "c3", {"keystrokes": "bash run_test.sh\n"}, "x")
+    hints = select_spans(spans).render_hints
+    assert "test run" not in hints["call0002"]["flags"] and "test run" in hints["call0003"]["flags"]

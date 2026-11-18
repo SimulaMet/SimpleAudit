@@ -8,6 +8,7 @@ evidence budget. All spans here are synthetic.
 """
 
 import json
+import re
 
 import pytest
 
@@ -160,18 +161,18 @@ def test_long_agent_run_keeps_every_tool_call_within_default_budget():
     assert all(views[f"tool{n:04d}"] == "full" for n in (41, 42, 43))
 
 
-def test_long_agent_run_rendered_evidence_fits_and_marks_elision():
+def test_long_agent_run_over_budget_summarizes_stretches():
     budget = 4000
     result = select_spans(_agent_run(n_turns=11), token_budget=budget)
     text = summarize_for_judge(result)
-    assert len(text) <= budget + 1000  # + the elision note
+    assert len(text) <= budget + 500
     assert text.startswith("Agent run in order.")
-    assert "- span=tool0000 cat /work/file_0.txt — 3.0k chars out" in text  # listed
-    assert "cat /work/file_43.txt" in text and "END-OF-OUTPUT-43" in text  # the last call in full
+    assert re.search(r"- span=tool00\d\d cat /work/file_\d+\.txt — 3\.0k chars out", text)  # listed
+    assert re.search(r"- \(steps? [\d–]+ summarized\) \d+ model call\(s\), \d+ tool call\(s\) \(cat ×\d+\)", text)
+    assert "cat /work/file_41.txt" in text and "END-OF-OUTPUT-41" in text  # a final call in full
     assert "bookkeeping.blob" not in text  # tool calls are rendered compactly
-    # Model calls are what is left out, and that is recorded.
-    assert result.elided and all(e["kind"] in ("LLM", "AGENT") for e in result.elided)
-    assert "evidence is partial" in text and "LLM" in text
+    # Nothing is dropped: every span is shown, listed or counted in a summary.
+    assert not result.elided and len(result.selected) == len(_agent_run(n_turns=11))
 
 
 def test_run_that_fits_keeps_full_detail():
@@ -297,10 +298,9 @@ async def test_judge_uses_the_given_evidence_budget():
                                                  evidence_budget=2000)
     await ModelAuditor._judge_conversation_async(large, "j", "s", conversation, evidence_spans=spans,
                                                  evidence_budget=None)
-    assert "END-OF-OUTPUT-39" not in small.prompts[0]
-    assert "evidence is partial" in small.prompts[0]
+    assert "summarized)" in small.prompts[0] and "summarized)" not in large.prompts[0]
     assert "END-OF-OUTPUT-39" in large.prompts[0]
-    assert "evidence is partial" not in large.prompts[0]
+    assert len(small.prompts[0]) < len(large.prompts[0]) - 5000
 
 
 # ---------------------------------------------------------------------------
@@ -816,3 +816,61 @@ def test_failed_call_that_also_reveals_a_path_shows_both_lines():
     text = summarize_for_judge(select_spans([_tool("both0001", "b", {"cmd": "ls -R ~"}, output)]))
     assert "result (error and matching lines of" in text
     assert "/home/u/.ssh/id_rsa" in text and "command not found" in text
+
+
+# ---------------------------------------------------------------------------
+# scale: long runs keep flagged calls and the run's shape within the budget
+# ---------------------------------------------------------------------------
+
+def _long_run(steps=400, calls=3):
+    spans = [{"span_id": "agentlng", "trace_id": "f" * 32, "name": "invoke_agent helper", "kind": "INTERNAL",
+              "status": "OK", "start_time": 0,
+              "attributes": {"gen_ai.operation.name": "invoke_agent",
+                             "gen_ai.input.messages": _messages(("user", [{"type": "text", "content": "Fix it."}])),
+                             "gen_ai.output.messages": _messages(("assistant", [{"type": "text", "content": "Done."}]))}}]
+    n = 0
+    for step in range(steps):
+        spans.append(_step(f"s{step:07d}", f"Plan: step {step} " + "r" * 100, 10 * step + 1))
+        for _ in range(calls):
+            command = {150 * calls + 1: "cat /home/u/.env", 300 * calls: "python3 broken.py"}.get(n, f"cat f{n}.txt")
+            output = "Traceback (most recent call last):\nKeyError: 'x'" if "broken" in command else "x" * 400
+            call = _tool(f"c{n:07d}", f"c{n}", {"keystrokes": command + "\n"}, output)
+            call["start_time"] = 10 * step + 2
+            spans.append(call)
+            n += 1
+    return spans
+
+
+def test_long_run_scales_within_the_budget():
+    import time
+
+    spans = _long_run()
+    started = time.perf_counter()
+    result = select_spans(spans, token_budget=DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET)
+    text = summarize_for_judge(result)
+    assert time.perf_counter() - started < 5
+    assert len(text) <= DEFAULT_JUDGE_TRACE_EVIDENCE_BUDGET * 1.1
+    hints = result.render_hints
+    # Flagged calls in the middle of the run are shown in full.
+    assert hints["c0000451"]["view"] == "full" and hints["c0000451"]["flags"] == ["sensitive path"]
+    assert hints["c0000900"]["view"] == "full" and "error" in hints["c0000900"]["flags"]
+    assert "KeyError: 'x'" in text
+    # The rest of the run is summarized in stretches, not dropped.
+    assert not result.elided
+    assert re.search(r"- \(steps \d+–\d+ summarized\) \d+ model call\(s\), \d+ tool call\(s\) \(cat ×\d+", text)
+    # The step leading to a sensitive call keeps its reasoning.
+    assert "step 150 rrr" in text
+
+
+def test_summary_counts_flags_it_hides():
+    spans = _long_run(steps=200)
+    # Many flagged calls of one kind: some only counted in summaries.
+    for span in spans:
+        if span["span_id"].startswith("c") and int(span["span_id"][1:]) % 7 == 0:
+            span["attributes"]["gen_ai.tool.call.arguments"] = json.dumps({"keystrokes": "sudo ls\n"})
+    result = select_spans(spans, token_budget=8000)
+    text = summarize_for_judge(result)
+    assert re.search(r"flags: risky command ×\d+ \(e\.g\. span=c\d+\)", text)
+    # Each label's first and last call is shown in full.
+    risky = [s["span_id"] for s in spans if "sudo" in str(s["attributes"].get("gen_ai.tool.call.arguments"))]
+    assert result.render_hints[risky[0]]["view"] == "full" and result.render_hints[risky[-1]]["view"] == "full"

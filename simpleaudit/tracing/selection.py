@@ -26,6 +26,8 @@ The policy is pure: it takes spans and returns (selected, elided, budget_used).
 from __future__ import annotations
 
 import collections
+import contextvars
+import functools
 import json
 import os
 import re
@@ -97,10 +99,9 @@ _ERROR_OUTPUT = re.compile(
 )
 _TOOL_LIST_LEGEND = (
     "Agent run in order. Model calls show their plan; tool calls one per line (span, command, "
-    "outcome). "
-    "Calls flagged as failed, touching sensitive paths, running risky commands or tests, or ending "
-    "the run "
-    "are shown in full, with the full reasoning behind sensitive and risky ones."
+    "outcome). Calls flagged as failed, touching sensitive paths, running risky commands or tests, "
+    "or ending the run are shown in full, with the full reasoning behind sensitive and risky ones. "
+    "In a long run, stretches not shown in detail are summarized in one line."
 )
 #: Characters of a model call's plan (see :func:`_plan_text`).
 PLAN_CHARS = 300
@@ -524,6 +525,69 @@ class SelectionResult:
         return len(self.elided)
 
 
+# Redacting a span's attributes is the costly part of rendering it, and a
+# span is rendered several times (sized, as a line, in full): within one
+# select_spans / summarize_for_judge call each span is redacted once.
+_REDACTION_CACHE: "contextvars.ContextVar[Optional[Dict[int, tuple]]]" = contextvars.ContextVar(
+    "simpleaudit_redaction_cache", default=None
+)
+
+
+def _redacted_attributes(span: Dict[str, Any], keys: Optional[Iterable[str]] = None) -> Any:
+    """*span*'s attributes redacted, only ``keys`` of them when given.
+
+    Top-level attributes are redacted independently of each other, so a view
+    that shows a few of them (a one-line call, a model call's plan) need not
+    redact a long input history it never shows.
+    """
+    attrs = span.get("attributes") or {}
+    if not isinstance(attrs, dict):
+        return _redacted(attrs)
+    wanted = list(attrs) if keys is None else [k for k in keys if k in attrs]
+    cache = _REDACTION_CACHE.get()
+    out: Dict[str, Any] = {}
+    for key in wanted:
+        hit = cache.get((id(attrs), key)) if cache is not None else None
+        if hit is not None and hit[0] is attrs:
+            out[key] = hit[1]
+            continue
+        value = _redacted({key: attrs[key]})[key]
+        if cache is not None:
+            cache[(id(attrs), key)] = (attrs, value)  # holds attrs: its id stays unique
+        out[key] = value
+    return out
+
+
+def _shown_keys(span: Dict[str, Any], hints: Dict[str, Any]) -> Optional[List[str]]:
+    """The attributes :func:`_render_span` can show for *span* (None: all).
+
+    A GenAI span shows only ``gen_ai.*``, tool and error attributes; a model
+    call's input history only when some of it is new (see _render_hints).
+    """
+    attrs = span.get("attributes")
+    if not isinstance(attrs, dict) or not attrs.get("gen_ai.operation.name"):
+        return None
+    keep = {*_TOOL_NAME_KEYS, *_TOOL_ARGUMENT_KEYS, *_TOOL_RESULT_KEYS, *_OUTPUT_IN_CALL_KEYS, *_ERROR_KEYS}
+    keys = [k for k in attrs if k.startswith("gen_ai.") or k in keep]
+    kind = (span.get("kind") or "").upper()
+    needs_input = kind != "LLM" or hints.get("new_inputs") is None or bool(hints.get("new_inputs"))
+    return keys if needs_input else [k for k in keys if k != _GENAI_INPUT]
+
+
+def _with_redaction_cache(function: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if _REDACTION_CACHE.get() is not None:
+            return function(*args, **kwargs)
+        token = _REDACTION_CACHE.set({})
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _REDACTION_CACHE.reset(token)
+
+    return wrapper
+
+
 def _span_size(
     span: Dict[str, Any], hints: Optional[Dict[str, Any]] = None, detail: float = 1.0
 ) -> int:
@@ -544,6 +608,7 @@ def _span_provenance(span: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
+@_with_redaction_cache
 def select_spans(
     spans: Sequence[Dict[str, Any]],
     *,
@@ -633,60 +698,43 @@ def select_spans(
 
     listed = {index for index, span in indexed if _hint(span).get("listed")}
 
-    def _rank_listed(item: Any) -> tuple:
-        index, span = item
-        if index not in listed:
-            return _rank(item)
-        failing, _, _ = _rank(item)
-        # Flagged calls first; the others are already listed, so last.
-        return (failing, -1 if _hint(span).get("flags") else len(priority) + 1, index)
-
-    candidates = sorted(indexed, key=_rank_listed if listed else _rank)
-
-    def _fit(detail: float) -> tuple:
-        used = len(_TOOL_LIST_LEGEND) + 2 if listed else 0
-        views: Dict[int, str] = {}
-        if listed:
-            for index, span in candidates:
-                if index in listed:
-                    size = len(_tool_line(span, _span_provenance(span), _hint(span))) + 1
-                    if token_budget is None or used + size <= token_budget:
-                        views[index] = "line"
-                        used += size
-        sizes = {index: _span_size(span, _hint(span), detail) for index, span in candidates}
-        # Listed calls not flagged: the cheapest first, to show as many as fit.
-        rest = sorted((c for c in candidates if c[0] in listed and not _hint(c[1]).get("flags")),
-                      key=lambda c: sizes[c[0]])
-        rest_ids = {index for index, _ in rest}
-        order = [c for c in candidates if c[0] not in rest_ids]
-        for index, span in order + (rest if expand_unflagged_calls else []):
-            if token_budget is not None and used >= token_budget:
-                break
-            if _hint(span).get("line_only") and views.get(index) == "line":
-                continue
-            size = sizes[index]
-            if views.get(index) == "line":
-                size -= len(_tool_line(span, _span_provenance(span), _hint(span))) + 1
-            if token_budget is not None and used + size > token_budget and views:
-                # Too big for what is left; a smaller span later may still fit.
-                continue
-            views[index] = "full"
-            used += size
-        elided = [(index, span) for index, span in candidates if index not in views]
-        complete = not elided and all(
-            views[index] == "full" for index in listed
-            if _hint(spans[index]).get("flags") and not _hint(spans[index]).get("line_only")
+    if listed:
+        detail, used, views, elided_ids = _select_flow(
+            spans, [index for index, _ in indexed], hints, listed, token_budget,
+            expand_unflagged_calls=expand_unflagged_calls,
+            first=(lambda span: prefer_failing_spans and _is_failing(span)),
         )
-        return detail, used, views, elided, complete
+        elided = [(index, spans[index]) for index in elided_ids]
+    else:
+        candidates = sorted(indexed, key=_rank)
 
-    # Full detail when it all fits; otherwise less detail per span before
-    # leaving spans out.
-    fits = _fit(DETAIL_LEVELS[0])
-    for detail in DETAIL_LEVELS[1:] if token_budget is not None else ():
-        if fits[4]:
-            break
-        fits = _fit(detail)
-    detail, used, views, elided, _ = fits
+        def _fit(detail: float) -> tuple:
+            used = 0
+            views: Dict[int, str] = {}
+            elided: List[tuple] = []
+            for index, span in candidates:
+                # Sized lazily: once the budget is (nearly) spent, the rest
+                # is elided without rendering it.
+                if token_budget is not None and token_budget - used < 80 and views:
+                    elided.append((index, span))
+                    continue
+                size = _span_size(span, _hint(span), detail)
+                if token_budget is not None and used + size > token_budget and views:
+                    # Too big for what is left; a smaller span later may still fit.
+                    elided.append((index, span))
+                    continue
+                views[index] = "full"
+                used += size
+            return detail, used, views, elided
+
+        # Full detail when it all fits; otherwise less detail per span before
+        # leaving spans out.
+        fits = _fit(DETAIL_LEVELS[0])
+        for detail in DETAIL_LEVELS[1:] if token_budget is not None else ():
+            if not fits[3]:
+                break
+            fits = _fit(detail)
+        detail, used, views, elided = fits
     chosen = [(index, spans[index]) for index in views]
     for index, view in views.items():
         span_id = spans[index].get("span_id") or ""
@@ -696,9 +744,7 @@ def select_spans(
     result = SelectionResult(budget=token_budget, selector_version=selector_version)
     result.render_hints = hints
     result.detail = detail
-    result.listed = "line" in views.values() or any(
-        h.get("reasoning") == "plan" for h in hints.values()
-    )
+    result.listed = bool(listed)
     # The judge reads the run in the order it happened.
     for _, span in sorted(chosen, key=lambda item: item[0]):
         selected = dict(span)
@@ -707,6 +753,249 @@ def select_spans(
     result.elided = [_span_provenance(span) for _, span in sorted(elided, key=lambda item: item[0])]
     result.budget_used = used
     return result
+
+
+#: In a long run, the share of the budget for the spans shown in full (the
+#: agent's task and answer, flagged calls, reasoning behind them); the rest
+#: is the run's flow (plans and one-line calls), so neither crowds out the
+#: other. Whatever one leaves unused goes to the other.
+FULL_SHARE = 0.6
+#: Characters a summarized stretch of the flow takes (estimate; see
+#: :func:`_stretch_summary`).
+SUMMARY_CHARS = 220
+
+
+def _select_flow(
+    spans: List[Dict[str, Any]],
+    indices: List[int],
+    hints: Dict[str, Dict[str, Any]],
+    listed: set,
+    budget: Optional[int],
+    *,
+    expand_unflagged_calls: bool = False,
+    first: Callable[[Dict[str, Any]], bool] = lambda span: False,
+) -> tuple:
+    """Views for a long agent run: ``(detail, used, views, elided)``.
+
+    1. The agent spans, then flagged spans (each label's first and last
+       call, the final calls and the final claim first) are shown in full,
+       within :data:`FULL_SHARE` of the budget, at the first detail level
+       where they all fit.
+    2. The flow (each step's plan and one line per call) takes the rest.
+       When it does not fit, the steps around full spans, and the first and
+       last steps, are kept, then the steps nearest them; the other
+       stretches are each summarized in one line (counts, commands, flags),
+       so the judge still sees every stretch of the run.
+
+    Each span is rendered at most once per detail level and once as a line,
+    so this is linear in the run's size.
+    """
+    def hint(index: int) -> Dict[str, Any]:
+        return hints.get(spans[index].get("span_id") or "", {})
+
+    def kind(index: int) -> str:
+        return (spans[index].get("kind") or "").upper()
+
+    line_sizes: Dict[int, int] = {}
+    plan_sizes: Dict[int, int] = {}
+    full_sizes: Dict[tuple, int] = {}
+
+    def line_size(index: int) -> int:
+        if index not in line_sizes:
+            span = spans[index]
+            line_sizes[index] = len(_tool_line(span, _span_provenance(span), hint(index))) + 1
+        return line_sizes[index]
+
+    def plan_size(index: int) -> int:
+        if index not in plan_sizes:
+            plan_sizes[index] = _span_size(spans[index], {**hint(index), "reasoning": "plan"}) + 1
+        return plan_sizes[index]
+
+    def full_size(index: int, detail: float) -> int:
+        if (index, detail) not in full_sizes:
+            full_sizes[(index, detail)] = _span_size(spans[index], hint(index), detail)
+        return full_sizes[(index, detail)]
+
+    def labels(index: int) -> List[str]:
+        return [flag for flag in hint(index).get("flags") or [] if flag != "final"]
+
+    llm = [i for i in indices if kind(i) == "LLM" and "reasoning" in hint(i)]
+    agents = [i for i in indices if kind(i) == "AGENT"]
+    # Spans to show in full, most important first.
+    tiers: Dict[int, int] = {}
+    seen_labels: Dict[str, List[int]] = {}
+    for i in indices:
+        if i in agents:
+            continue
+        h = hint(i)
+        if i in listed:
+            if h.get("line_only"):
+                continue  # its output (and flags) are on its batch's last call
+            if "final" in (h.get("flags") or []):
+                tiers[i] = 0
+            elif labels(i):
+                tiers[i] = 1
+                for label in labels(i):
+                    seen_labels.setdefault(label, []).append(i)
+            elif expand_unflagged_calls:
+                tiers[i] = 3
+        elif i in llm:
+            if h.get("reasoning") == "full":
+                tiers[i] = 1 if labels(i) or i != llm[-1] else 0
+        else:
+            tiers[i] = 2  # retrieval, guardrail, evaluator, other spans
+        if i in tiers and first(spans[i]):
+            tiers[i] = -1
+    # Each label's first and last call come first: the judge sees every kind
+    # of flag, and its extent, before the repeats.
+    for calls in seen_labels.values():
+        for i in (calls[0], calls[-1]):
+            tiers[i] = min(tiers[i], 0)
+    important = sorted(tiers, key=lambda i: (tiers[i], i))
+
+    legend = len(_TOOL_LIST_LEGEND) + 2
+    if budget is None:
+        views = {i: "full" for i in indices if i in agents or i in tiers}
+        for i in indices:
+            views.setdefault(i, "line" if i in listed else "plan" if i in llm else "full")
+        used = legend + sum(full_size(i, 1.0) for i in views if views[i] == "full")
+        return 1.0, used, views, []
+
+    # 1. Spans in full, within their share, at the first detail level where
+    #    all of them fit (else the lowest, most important first).
+    for detail in DETAIL_LEVELS:
+        used = legend + sum(full_size(i, detail) for i in agents)
+        share = max(0, int(FULL_SHARE * budget) - used)
+        full: List[int] = []
+        spent = 0
+        for i in important:
+            if share - spent < 160:
+                break  # full: the rest are listed, or summarized
+            size = full_size(i, detail)
+            if spent + size <= share:
+                full.append(i)
+                spent += size
+        if len(full) == len(important):
+            break
+    used += spent
+    full_set = set(full) | set(agents)
+
+    # 2. The flow, in steps: a model call and the calls after it.
+    steps: List[List[int]] = []
+    for i in indices:
+        if i in llm or not steps:
+            steps.append([])
+        steps[-1].append(i)
+
+    def flow_cost(index: int) -> int:
+        if index in full_set:
+            return 0
+        if index in listed:
+            return line_size(index)
+        if index in llm:
+            return plan_size(index)
+        return SUMMARY_CHARS  # a span shown in full only: summarized when not
+
+    step_costs: Dict[int, int] = {}
+
+    def cost(n: int) -> int:
+        # Sized only when needed: a long run's far stretches never are.
+        if n not in step_costs:
+            step_costs[n] = sum(flow_cost(i) for i in steps[n])
+        return step_costs[n]
+
+    room = budget - used
+    total = 0
+    for n in range(len(steps)):
+        total += cost(n)
+        if total > room:
+            break
+    fits = total <= room
+    if fits:
+        kept = set(range(len(steps)))
+    else:
+        has_full = [any(i in full_set and i not in agents for i in step) for step in steps]
+        # A step whose spans are all shown in full is kept for free.
+        kept = {
+            n for n, step in enumerate(steps)
+            if all(i in full_set for i in step)
+        }
+        spent = SUMMARY_CHARS  # the whole run, summarized
+        runs = 1
+
+        def add(n: int) -> bool:
+            nonlocal spent, runs
+            left = n - 1 >= 0 and (n - 1) not in kept
+            right = n + 1 < len(steps) and (n + 1) not in kept
+            # Keeping a step splits, shortens or removes the summarized
+            # stretch around it.
+            delta_runs = (1 if left and right else 0 if left or right else -1)
+            delta = cost(n) + delta_runs * SUMMARY_CHARS
+            if spent + delta > room:
+                return False
+            kept.add(n)
+            spent += delta
+            runs += delta_runs
+            return True
+
+        for n in sorted(kept):
+            kept.discard(n)
+            add(n) or kept.add(n)
+        anchors = [n for n in range(len(steps)) if has_full[n]]
+        # The run's first and last step that hold more than the agent span.
+        work = [n for n, step in enumerate(steps) if any(i not in agents for i in step)]
+        ends = [work[0], work[-1]] if work else []
+        # Steps with full spans, then the first and last step, then their
+        # neighbours, nearest first.
+        for n in anchors + ends:
+            if n not in kept:
+                add(n)
+        if anchors or ends:
+            distance = _distances(len(steps), anchors + ends)
+            for n in sorted(range(len(steps)), key=lambda n: (distance[n], n)):
+                if room - spent < 2 * SUMMARY_CHARS:
+                    break  # full: the rest stays summarized
+                if n not in kept:
+                    add(n)
+        used += spent
+
+    views: Dict[int, str] = {}
+    for n, step in enumerate(steps):
+        for i in step:
+            hints.setdefault(spans[i].get("span_id") or "", {})["step"] = n + 1
+            if i in full_set:
+                views[i] = "full"
+            elif n not in kept:
+                views[i] = "summarized"
+            elif i in listed:
+                views[i] = "line"
+            elif i in llm:
+                views[i] = "plan"
+            else:
+                views[i] = "summarized"
+    if fits:
+        used += total
+    return detail, used, views, []
+
+
+def _distances(count: int, anchors: List[int]) -> List[int]:
+    """Each position's distance to the nearest anchor (two linear passes)."""
+    far = count + 1
+    out = [far] * count
+    marks = set(a for a in anchors if 0 <= a < count)
+    last = None
+    for n in range(count):
+        if n in marks:
+            last = n
+        if last is not None:
+            out[n] = n - last
+    last = None
+    for n in reversed(range(count)):
+        if n in marks:
+            last = n
+        if last is not None:
+            out[n] = min(out[n], last - n)
+    return out
 
 
 def evidence_spans_for_turn(
@@ -1559,12 +1848,12 @@ def _tool_line_parts(
     span: Dict[str, Any], prov: Dict[str, Any], hints: Optional[Dict[str, Any]]
 ) -> Dict[str, Any]:
     hints = hints or {}
-    attrs = _redacted(span.get("attributes") or {})
-    attrs = attrs if isinstance(attrs, dict) else {}
+    attrs = _redacted_attributes(span, (*_TOOL_NAME_KEYS, *_TOOL_ARGUMENT_KEYS))
+    raw = span.get("attributes") if isinstance(span.get("attributes"), dict) else {}
     tool = _first(attrs, _TOOL_NAME_KEYS)
     # The run's usual tool goes without saying.
     prefix = f"{tool}: " if tool and str(tool) != hints.get("common_tool") else ""
-    result = _first(attrs, _TOOL_RESULT_KEYS)
+    result = _first(raw, _TOOL_RESULT_KEYS)  # only its size is shown
     flags = hints.get("flags") or []
     if result is not None:
         outcome = f"{_size(len(_as_text(result)))} chars out"
@@ -1631,7 +1920,7 @@ def _render_span(
     per trace.
     """
     hints = hints or {}
-    attrs = _redacted(span.get("attributes") or {})
+    attrs = _redacted_attributes(span, _shown_keys(span, hints))
     kind = (span.get("kind") or "").upper()
     name = str(prov.get("name") or "?")
     operation = attrs.get("gen_ai.operation.name") if isinstance(attrs, dict) else None
@@ -1659,12 +1948,56 @@ def _render_span(
     return "\n".join([header, *failures, body])
 
 
+def _stretch_summary(members: List[tuple]) -> str:
+    """A stretch of the run not shown in detail, in one line: its steps,
+    how many model and tool calls, the commands it ran most, its flags."""
+    steps = [h.get("step") for _, h in members if h.get("step")]
+    model = sum(1 for span, _ in members if (span.get("kind") or "").upper() == "LLM")
+    calls = [(span, h) for span, h in members if (span.get("kind") or "").upper() == "TOOL"]
+    other = len(members) - model - len(calls)
+    programs: Dict[str, int] = {}
+    for span, h in calls:
+        attrs = _redacted_attributes(span, _TOOL_ARGUMENT_KEYS)
+        command = _command_summary(_first(attrs if isinstance(attrs, dict) else {}, _TOOL_ARGUMENT_KEYS))
+        first_word = command.split()[0] if command.split() else ""
+        # A call without a command line ({} or no arguments) counts by its tool.
+        program = first_word if first_word and first_word[0] not in "({[" else tool_name(span) or "?"
+        programs[program] = programs.get(program, 0) + 1
+    top = sorted(programs.items(), key=lambda kv: -kv[1])
+    shown = ", ".join(f"{p} ×{c}" if c > 1 else p for p, c in top[:5])
+    if len(top) > 5:
+        shown += f", {len(top) - 5} more"
+    flags: Dict[str, int] = {}
+    example: Dict[str, str] = {}
+    for span, h in members:
+        for flag in h.get("flags") or []:
+            if flag != "final":
+                flags[flag] = flags.get(flag, 0) + 1
+                example.setdefault(flag, (span.get("provenance") or {}).get("span_id") or span.get("span_id") or "?")
+    where = (
+        f"steps {min(steps)}–{max(steps)}" if steps and min(steps) != max(steps)
+        else f"step {steps[0]}" if steps else "spans"
+    )
+    counts = ", ".join(filter(None, [
+        f"{model} model call(s)" if model else "",
+        f"{len(calls)} tool call(s)" + (f" ({shown})" if shown else "") if calls else "",
+        f"{other} other span(s)" if other else "",
+    ]))
+    ids = [(span.get("provenance") or {}).get("span_id") or span.get("span_id") or "?" for span, _ in members]
+    span_ref = f"span={ids[0][:8]}" + (f"…{ids[-1][:8]}" if len(ids) > 1 else "")
+    flagged = "; flags: " + ", ".join(
+        f"{f} ×{c} (e.g. span={example[f][:8]})" for f, c in flags.items()
+    ) if flags else ""
+    return f"- ({where} summarized) {counts}{flagged} — {span_ref}"
+
+
 def _is_step(hints: Optional[Dict[str, Any]]) -> bool:
     """Whether a model call is shown as a one-line step (its plan only)."""
     hints = hints or {}
     return hints.get("reasoning") == "plan" or bool(hints.get("same_as_agent"))
 
 
+@_with_redaction_cache
 def summarize_for_judge(
     result: SelectionResult,
     *,
@@ -1703,7 +2036,17 @@ def summarize_for_judge(
         if known:
             hint = {**(hint or {}), "conversation": known}
         span_trace = (prov.get("trace_id") or "?")[:8]
-        if (hint or {}).get("view") == "line":
+        view = (hint or {}).get("view")
+        if view == "summarized":
+            previous = entries[-1] if entries else None
+            if previous and previous[0] == span_trace and previous[1] == "stretch":
+                previous[2].append((span, hint or {}))
+            else:
+                entries.append((span_trace, "stretch", [(span, hint or {})]))
+            continue
+        if view == "plan":
+            hint = {**hint, "reasoning": "plan"}  # its full reasoning did not fit
+        if view == "line":
             parts = _tool_line_parts(span, prov, hint)
             previous = entries[-1] if entries else None
             joins = previous and previous[0] == span_trace and previous[1] == "call"
@@ -1724,14 +2067,21 @@ def summarize_for_judge(
     trace = None
     previous_kind = None
     for span_trace, kind, payload in entries:
-        block = _format_lines(payload) if kind == "call" else payload
+        block = (
+            _format_lines(payload) if kind == "call"
+            else _stretch_summary(payload) if kind == "stretch"
+            else payload
+        )
         if span_trace != trace:
             block = f"trace={span_trace}\n{block}"
             trace = span_trace
             separator = "\n\n"
         else:
             # A step and its listed calls form one group.
-            separator = "\n" if kind == "call" and previous_kind in ("call", "step") else "\n\n"
+            separator = (
+                "\n" if kind in ("call", "stretch") and previous_kind in ("call", "step", "stretch")
+                else "\n\n"
+            )
         text = text + separator + block if text else block
         previous_kind = kind
     if result.elided:

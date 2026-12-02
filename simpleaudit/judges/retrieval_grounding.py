@@ -227,7 +227,27 @@ def _validate_scenario(expected_behavior: Any, scenario_meta: Optional[Mapping[s
     retrieval_spec(scenario_meta)
 
 
+def _incomplete(judgment: Any) -> int:
+    """Turns the judge reported no observations for; read by the judge engine to ask once more."""
+    if not isinstance(judgment, dict) or is_upstream_error(judgment):
+        return 0
+    provenance = judgment.get("provenance")
+    if not isinstance(provenance, dict):
+        return 1_000_000
+    return len(provenance.get("unobserved_turns") or [])
+
+
+def _retry_reminder(judgment: Any, expected_behavior: Any) -> str:
+    """Appended to the second request after a partial reply: the judge's own instruction, restated."""
+    provenance = judgment.get("provenance") if isinstance(judgment, dict) else None
+    n = len(provenance.get("turns") or []) if isinstance(provenance, dict) else 0
+    span = f", 1 to {n}" if n else ""
+    return f"Report one entry for every assistant turn{span}, as the instructions require."
+
+
 # Hooks the judge engine reads from the post-processor (see ModelAuditor._judge_conversation_async).
+postprocess_retrieval_grounding.incomplete = _incomplete
+postprocess_retrieval_grounding.retry_reminder = _retry_reminder
 postprocess_retrieval_grounding.blind = True
 postprocess_retrieval_grounding.prepare_conversation = _blind_conversation
 postprocess_retrieval_grounding.validate_scenario = _validate_scenario

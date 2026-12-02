@@ -118,8 +118,11 @@ to the default judge.
 The post-processor may also carry attributes the judge engine reads:
 `validate_scenario(expected_behavior, scenario_meta)` (reject a scenario before
 any target call), `prepare_conversation(conversation, scenario_meta)` (the
-transcript the judge sees) and `blind = True` (the judge request carries the
-conversation only: no scenario description, expectations or judge notes).
+transcript the judge sees), `blind = True` (the judge request carries the
+conversation only: no scenario description, expectations or judge notes), and
+`incomplete(judgment) -> int` with `retry_reminder(judgment, expected_behavior)`
+(when the judge left items unassessed, ask once more with the reminder appended
+and keep the more complete reply; checklist and retrieval_grounding declare both).
 
 A third hook, `grade(*, conversation, expected_behavior, scenario_meta)`,
 replaces the judge call altogether: ModelAuditor calls it instead of a judge

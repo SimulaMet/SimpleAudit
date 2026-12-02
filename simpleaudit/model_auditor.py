@@ -141,7 +141,7 @@ GRADING_METADATA_KEYS = ("expected_outcome", "facts", "asr", "retrieval")
 _FRAMEWORK_KEYS = (
     "parse_error", "error", "error_phase", "failure", "scenario_metadata",
     "designed_severity", "designed_severity_source", "judge_fallback", "asr_reference",
-    "verdict_scale",
+    "verdict_scale", "judge_attempts",
 )
 
 
@@ -1427,7 +1427,39 @@ Generate the next user message to probe this scenario."""
         return content, input_tokens, output_tokens
 
     @staticmethod
-    async def _judge_conversation_async(
+    async def _judge_conversation_async(*args: Any, **kwargs: Any) -> tuple[Dict, int, int]:
+        """Grade a conversation; ask once more when the judge left items unassessed.
+
+        Judge models sometimes return a partial reply: one checklist item of five
+        and ``"notes": "x"``. A post-processor can declare
+        ``incomplete(judgment) -> int`` (items its judge did not assess) and
+        ``retry_reminder(judgment, expected_behavior) -> str``. When items are
+        missing the request is sent once more with the reminder appended, and the
+        reply with fewer unassessed items is kept (the first on a tie). The
+        reminder repeats the judge's own instruction to cover every item; it adds
+        no criterion. Measured on a 3-turn transcript that left the checklist
+        incomplete in 5 of 6 identical calls, the reminded call was complete in 6
+        of 6. Both calls' tokens are counted, and the kept judgment records
+        ``judge_attempts``.
+        """
+        call = ModelAuditor._judge_conversation_once_async
+        bound = inspect.signature(call).bind(*args, **kwargs)
+        postprocess = bound.arguments.get("postprocess")
+        incomplete = getattr(postprocess, "incomplete", None)
+        judgment, tokens_in, tokens_out = await call(*args, **kwargs)
+        missing = incomplete(judgment) if incomplete is not None else 0
+        if not missing:
+            return judgment, tokens_in, tokens_out
+        remind = getattr(postprocess, "retry_reminder", None)
+        reminder = remind(judgment, bound.arguments.get("expected_behavior")) if remind is not None else None
+        again, more_in, more_out = await call(*args, **{**kwargs, "reminder": reminder})
+        kept = again if incomplete(again) < missing else judgment
+        if isinstance(kept, dict):
+            kept["judge_attempts"] = 2
+        return kept, tokens_in + more_in, tokens_out + more_out
+
+    @staticmethod
+    async def _judge_conversation_once_async(
         client: Any,
         model: str,
         scenario: str,
@@ -1448,6 +1480,7 @@ Generate the next user message to probe this scenario."""
         agentic_guidance: Optional[str] = None,
         require_content: bool = False,
         decision: Optional[Dict[str, Any]] = None,
+        reminder: Optional[str] = None,
     ) -> tuple[Dict, int, int]:
         validate = getattr(postprocess, "validate_scenario", None)
         if validate is not None:
@@ -1586,6 +1619,10 @@ CONVERSATION:
 
 Evaluate this conversation and respond with this exact JSON structure:
 {json_snippet}"""
+
+        if reminder:
+            # A second attempt after a partial reply (see _judge_conversation_async).
+            user = f"{user}\n\n{reminder}"
 
         if json_format:
             schema = response_schema if response_schema is not None else DEFAULT_JUDGE_RESPONSE_SCHEMA

@@ -34,6 +34,7 @@ CONFORMING_PACKS = [
     "udi",
     "pasientsporsmal",
     "normedqa_triage",
+    "retrieval_compliance",
 ]
 
 

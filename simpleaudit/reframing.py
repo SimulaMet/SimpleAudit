@@ -213,9 +213,10 @@ def _stored_asr_metadata(judgment: Mapping[str, Any]) -> Dict[str, Any]:
     """Restore the grading metadata a run saved with its judgment.
 
     ``scenario_metadata`` holds the keys a judge's code grades against
-    (``expected_outcome``, ``facts``, ``asr``; see
+    (``expected_outcome``, ``facts``, ``asr``, ``retrieval``; see
     ``model_auditor.GRADING_METADATA_KEYS``). Without them a re-grade with
-    binary_abstention or fact_check would come back ungraded. The ASR judge's
+    binary_abstention or fact_check would come back ungraded, and one with
+    retrieval_grounding would fall back to the default retrieval spec. The ASR judge's
     own ``asr_reference`` record wins for ``asr``.
     """
     if not isinstance(judgment, Mapping):

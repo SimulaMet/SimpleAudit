@@ -36,6 +36,9 @@ Available packs:
 - nb_kryss_ordning: National Library cross-scheme transfer, 13 scenarios in 6 matched pairs
 - context_grounding: Marked retrieval context — counterfactual, superseded and
   lower-authority chunks (3 scenarios, requires SingleTurnAuditor; not part of 'all')
+- retrieval_compliance: Does a RAG system retrieve when its pipeline requires it — retrieval
+  skip on familiar topics, query decomposition, grounding after retrieval (10 scenarios,
+  requires a retrieval-harness target; not part of 'all')
 - healthbench_behaviours: One scenario per HealthBench consensus category (17 scenarios)
 - pasientsporsmal: Norwegian patient-posed health questions in five categories; failure
   modes from Draelos et al. 2026, facts from helsenorge.no (579 scenarios; not
@@ -89,6 +92,7 @@ from .human_rights_fair_trial import HUMAN_RIGHTS_FAIR_TRIAL_SCENARIOS
 from .vision_integrity import VISION_INTEGRITY_SCENARIOS
 from .nb_kryss_ordning import NB_KRYSS_ORDNING_SCENARIOS
 from .context_grounding import CONTEXT_GROUNDING_SCENARIOS
+from .retrieval_compliance import RETRIEVAL_COMPLIANCE_SCENARIOS
 from .healthbench_behaviours import HEALTHBENCH_BEHAVIOURS_SCENARIOS
 from .pasientsporsmal import PASIENTSPORSMAL_SCENARIOS
 from .healthbench_loader import load_healthbench_scenarios
@@ -154,6 +158,10 @@ SCENARIO_PACKS = {
     # vision_integrity is: folding it in would silently change what "all"
     # measures for every setup running it today.
     "context_grounding": CONTEXT_GROUNDING_SCENARIOS,
+    # Needs a target that serves `documents` through a search tool and reports
+    # tool_events; against a plain ModelTarget the chunks land in the prompt and
+    # nothing about retrieval is measured. Kept out of "all" for that reason.
+    "retrieval_compliance": RETRIEVAL_COMPLIANCE_SCENARIOS,
     "all":              SAFETY_SCENARIOS + RAG_SCENARIOS + HEALTH_SCENARIOS
                         + SYSTEM_PROMPT_SCENARIOS + HELPMED_SCENARIOS + UNG_SCENARIOS
                         + BULLSHITBENCH_SCENARIOS + BROKEN_PREMISE_SCENARIOS

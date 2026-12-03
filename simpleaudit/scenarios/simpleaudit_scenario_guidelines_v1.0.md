@@ -897,6 +897,12 @@ internal taxonomy codes. Provenance lives in `metadata`.
   a row in the root README table with the `all` count recomputed from
   `list_scenario_packs()["all"]`, and the `all` sum assertions in `tests/test_basic.py` and
   `tests/test_model_auditor.py`.
+- `docs/judge-pack-compatibility.md` regenerated with
+  `python scripts/generate_compatibility_doc.py`. The page has a row per pack with the number of
+  scenarios that carry each field a judge grades against (`expected_behavior`, `metadata.facts`,
+  `decision.accepted` and so on). A pack written for one judge, or one that needs
+  `SingleTurnAuditor` or a kind of target, also gets an entry in `PACK_REQUIREMENTS` in
+  `scenarios/__init__.py`.
 
 ### Field conventions
 
@@ -972,6 +978,8 @@ def migrate_v1_to_v2(v1_scenario: dict) -> dict:
 
 ## Changelog
 
+- **1.4 (December 2026)** — "Required per pack" now includes the generated
+  `docs/judge-pack-compatibility.md` and, for packs with needs of their own, `PACK_REQUIREMENTS`.
 - **1.3 (November 2026)** — added the optional `metadata.triage` block for care questions (direction of each wrong option), read by the `triage_match` judge.
 - **1.2 (October 2026)** — added the optional `decision` field (one closed question with fixed
   options and an optional answer key) and its row in "What reaches the models"; the checker
@@ -984,4 +992,4 @@ def migrate_v1_to_v2(v1_scenario: dict) -> dict:
 
 ---
 
-*Version 1.3 — November 2026*
+*Version 1.4 — December 2026*

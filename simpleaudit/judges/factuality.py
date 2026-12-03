@@ -53,6 +53,7 @@ FACTUALITY_JUDGE = {
         "chain-of-thought evaluation methodology."
     ),
     "output": "score",
+    "requires": {},  # grades any scenario (see simpleaudit/compatibility.py)
     # Applied with the score format (see compose.inherited_postprocess).
     "consistency_check": check_factuality,
     "probe_prompt": (

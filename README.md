@@ -648,6 +648,9 @@ results = auditor.run("rag")
 results = auditor.run("all")
 ```
 
+Some judges only grade scenarios that carry a certain field, and some packs were written for one
+judge. See [Which judge works with which pack](docs/judge-pack-compatibility.md).
+
 Contributing a pack: follow the
 [scenario guidelines](simpleaudit/scenarios/simpleaudit_scenario_guidelines_v1.0.md)
 (section "Pack Conventions"), start the pack README from
@@ -922,6 +925,31 @@ for r in results:
 Precedence: `judge_prompt` (explicit) > `judge` (named config) > default safety behaviour.
 
 See the [judge config guidelines](simpleaudit/judges/simpleaudit_judge_guidelines_v1.0.md) for how to write your own and add it to the registry.
+
+### Which judge for which pack
+
+Most judges grade any scenario. A few grade against a field that only some scenarios carry:
+`checklist` needs `expected_behavior`, `fact_check` needs `metadata.facts`, `binary_abstention`
+needs `metadata.expected_outcome`, `choice_match` needs `decision.accepted`. What a scenario
+without the field gets depends on the judge: a grade from the default judge, `ungraded`, or
+`ERROR`.
+
+[docs/judge-pack-compatibility.md](docs/judge-pack-compatibility.md) lists every judge, what it
+needs, and how many scenarios in each pack carry each field. To check your own scenarios:
+
+```python
+from simpleaudit import get_scenarios, judge_coverage
+
+coverage = judge_coverage("fact_check", get_scenarios("udi"))
+print(coverage.covered, "of", coverage.total)   # 6 of 12
+print(coverage.warning())
+# Judge 'fact_check' grades against metadata.facts, which 6 of 12 scenarios lack.
+# Those are ungraded and left out of the score.
+```
+
+A run issues the same sentence as a warning before its first request and then goes ahead. It
+says nothing when you pass your own `judge_prompt` or `judge_postprocess`, because the declared
+needs belong to the judge's own grading code.
 
 ### Verdict judges
 

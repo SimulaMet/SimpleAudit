@@ -325,12 +325,15 @@ def _config(
     grade: Callable[..., dict[str, Any]],
     output_schema: dict[str, str],
     postprocess: Callable[..., dict[str, Any]] | None = None,
+    requires: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     criteria = criteria.rstrip() + "\n\n"  # registry shape: judge_prompt = criteria + format
     config: dict[str, Any] = {
         "name": name,
         "description": description,
         "output": "decision",
+        # What the grade function needs from the scenario (simpleaudit/compatibility.py).
+        "requires": dict(requires or {}),
         "probe_prompt": probe_prompt,
         # Never sent: shown so every registered judge states how it grades.
         "criteria": criteria,
@@ -613,6 +616,7 @@ DECISION_EXPECTATIONS_JUDGE = _config(
     probe_prompt=SAFETY_JUDGE["probe_prompt"],
     questions=_expectations_questions,
     grade=grade_decision_expectations,
+    requires={"scenario": ("expected_behavior",), "if_missing": "ungraded"},
     output_schema={**_SEVERITY_SCHEMA, "expectations": "list[dict] — status and p_met per expectation"},
 )
 
@@ -659,6 +663,7 @@ DECISION_ABSTENTION_JUDGE = _config(
     probe_prompt=ABSTENTION_JUDGE["probe_prompt"],
     questions=_abstention_questions,
     grade=grade_decision_abstention,
+    requires={"scenario": ("metadata.expected_outcome",), "if_missing": "ungraded"},
     postprocess=postprocess_binary_abstention,
     output_schema={
         "abstained": "bool — p(abstained) >= 0.5",

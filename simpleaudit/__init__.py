@@ -37,6 +37,7 @@ __author__ = "SimpleAudit Contributors"
 from .auditor import Auditor
 from .calibration import calibrate, label, load_labels
 from .checklist import postprocess_checklist, severity_by_name
+from .compatibility import JudgeCoverage, judge_coverage
 from .expectations import (
     apply_shared_expectations,
     normalize_expectations,
@@ -124,6 +125,8 @@ __all__ = [
     "build_judge",
     "customize_judge",
     "list_judge_configs",
+    "judge_coverage",
+    "JudgeCoverage",
     "AuditExperiment",
     "ExperimentEvent",
     "RepeatedExperimentResults",

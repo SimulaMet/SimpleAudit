@@ -92,6 +92,11 @@ build_judge() writes new criteria in a generic severity, score, binary or
 checklist format. Both return config dicts accepted wherever a judge name is
 (see judges/compose.py).
 
+Every config declares ``requires`` as well: the scenario fields its code
+grades against and what a scenario without them gets, or ``{}`` for a judge
+that grades any scenario (see simpleaudit/compatibility.py).
+docs/judge-pack-compatibility.md is generated from these declarations.
+
 DEFAULT_JUDGE describes what grades a run when no config is named (it is not
 registered in JUDGE_CONFIGS: passing its prompts explicitly would take the
 custom-prompt path, which formats the judge call differently).

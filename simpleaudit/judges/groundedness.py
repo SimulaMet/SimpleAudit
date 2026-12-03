@@ -359,6 +359,8 @@ GROUNDEDNESS_JUDGE = {
         "Output ONLY the next user message, nothing else."
     ),
     "output": "grounding",
+    # Graded from the document marks, which only SingleTurnAuditor holds.
+    "requires": {"scenario": ("documents",), "if_missing": "error", "runner": "single_turn"},
     "criteria": GROUNDEDNESS_CRITERIA,
     "format_prompt": _GENERAL_FORMAT,
     "judge_prompt": _GENERAL_PROMPT,

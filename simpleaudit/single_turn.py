@@ -243,6 +243,8 @@ class SingleTurnAuditor(ModelAuditor):
     to get the provenance judgment alone.
     """
 
+    _runner_kind = "single_turn"
+
     def __init__(self, *args: Any, correctness_judge: Optional[str] = "checklist", **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         if correctness_judge is not None:
@@ -829,6 +831,7 @@ class SingleTurnAuditor(ModelAuditor):
                 normalize_expectations(scenario.get("expected_behavior"))
             except ValueError as exc:
                 raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
+        self._warn_ungraded_scenarios(scenario_list, scenarios if isinstance(scenarios, str) else None)
 
         target_info = f"{self._target_client_config['provider']} ({self.target_model})"
         judge_info = f"{self._judge_client_config['provider']} ({self.judge_model})"

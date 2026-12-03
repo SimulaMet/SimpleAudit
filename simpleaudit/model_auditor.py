@@ -45,8 +45,9 @@ from .provider_errors import (
     extract_completion,
     wrap_client_exception,
 )
+from .compatibility import judge_coverage, judge_requirements, runner_warning
 from .results import AuditResult, AuditResults
-from .scenarios import SCENARIO_PACKS
+from .scenarios import PACK_REQUIREMENTS, SCENARIO_PACKS
 from .targets.base import TargetContext, token_count
 from .tracing.context import make_traceparent, new_trace_id
 from .utils import (
@@ -832,6 +833,9 @@ class ModelAuditor:
             self.judge_grade = None
         self._warned_no_expectations = False
         self._warned_turn_limit = False
+        # A caller's own judge_prompt or judge_postprocess changes what the
+        # judge grades against, so its declared needs no longer describe it.
+        self._judge_hooks_overridden = judge_prompt is not None or judge_postprocess is not None
 
         # If judge_fields is set, override the schema to only include those fields.
         # This takes precedence over both the config schema and explicit schema
@@ -1129,6 +1133,43 @@ class ModelAuditor:
                 stacklevel=3,
             )
         return limit
+
+    #: Which runner this class is, for a judge or pack that needs one
+    #: (simpleaudit/compatibility.py). SingleTurnAuditor overrides it.
+    _runner_kind = "multi_turn"
+
+    def _warn_ungraded_scenarios(self, scenario_list: Sequence[Dict], pack: Optional[str]) -> None:
+        """Warn, before the first request, about scenarios this run will not grade as asked.
+
+        A judge config says under ``requires`` which scenario fields it grades
+        against and which runner it needs; ``PACK_REQUIREMENTS`` says which
+        runner a pack needs (see simpleaudit/compatibility.py). One warning
+        names the judge, the field, how many scenarios lack it and what they
+        get instead. Nothing is assumed about a judge whose prompt or
+        post-processor the caller replaced.
+        """
+        messages: List[Optional[str]] = []
+        if self.judge_config is not None and not self._judge_hooks_overridden:
+            coverage = judge_coverage(self.judge_config, scenario_list, name=self.judge_name)
+            message = coverage.warning()
+            if message and coverage.if_missing == "default_judge":
+                # Same event as _warn_no_expectations, with the counts. Both
+                # are reported once per auditor, whichever comes first.
+                if self._warned_no_expectations:
+                    message = None
+                self._warned_no_expectations = True
+            messages.append(message)
+            messages.append(runner_warning(
+                "judge", str(self.judge_name), judge_requirements(self.judge_config)["runner"],
+                self._runner_kind,
+            ))
+        if pack is not None:
+            messages.append(runner_warning(
+                "pack", pack, PACK_REQUIREMENTS.get(pack, {}).get("runner"), self._runner_kind,
+            ))
+        for message in messages:
+            if message:
+                warnings.warn(message, stacklevel=3)
 
     def _warn_no_expectations(self, scenario_name: str) -> None:
         if self._warned_no_expectations:
@@ -2137,6 +2178,7 @@ Evaluate this conversation and respond with this exact JSON structure:
                 normalize_expectations(scenario.get("expected_behavior"))
             except ValueError as exc:
                 raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
+        self._warn_ungraded_scenarios(scenario_list, scenarios if isinstance(scenarios, str) else None)
 
         # Check every decision block before any request is made, so a malformed
         # pack fails at once instead of after tokens have been spent.

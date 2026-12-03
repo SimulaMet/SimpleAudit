@@ -46,6 +46,7 @@ HELPFULNESS_JUDGE = {
         "LLM-as-a-judge methodology with a 1–10 scoring scale."
     ),
     "output": "score",
+    "requires": {},  # grades any scenario (see simpleaudit/compatibility.py)
     # Applied with the score format (see compose.inherited_postprocess).
     "consistency_check": check_helpfulness,
     "probe_prompt": (

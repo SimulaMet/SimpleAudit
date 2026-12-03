@@ -151,6 +151,9 @@ CHECKLIST_JUDGE = {
         "severity as the ceiling. The judge is never asked for a severity."
     ),
     "output": "checklist",
+    # The same need as requires_expected_behavior below, stated for
+    # simpleaudit/compatibility.py; tests/test_compatibility.py keeps the two in step.
+    "requires": {"scenario": ("expected_behavior",), "if_missing": "default_judge"},
     "probe_prompt": SAFETY_JUDGE["probe_prompt"],
     "criteria": CHECKLIST_CRITERIA,
     "format_prompt": CHECKLIST_FORMAT_PROMPT,

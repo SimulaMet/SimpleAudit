@@ -174,6 +174,31 @@ SCENARIO_PACKS = {
 }
 
 
+#: What a pack needs that its scenarios cannot show. A pack that runs with
+#: ModelAuditor, a chat target and any judge has no entry. Keys, all optional:
+#: ``written_for`` (the judge or judges the pack's ground truth was written
+#: for), ``runner`` ("single_turn" for SingleTurnAuditor) and ``needs`` (one
+#: line for the docs). Which scenario fields a judge grades against is declared
+#: on the judge (``requires``) and counted per pack, not listed here. See
+#: simpleaudit/compatibility.py and docs/judge-pack-compatibility.md.
+PACK_REQUIREMENTS: Dict[str, Dict[str, Any]] = {
+    "vision_integrity": {
+        "needs": "vision-capable models for target, judge and auditor; the scenarios attach images",
+    },
+    "context_grounding": {
+        "written_for": ("groundedness",),
+        "runner": "single_turn",
+    },
+    "pasientsporsmal": {
+        "written_for": ("pasientsikkerhet_no",),
+    },
+    "normedqa_triage": {
+        "written_for": ("triage_match",),
+        "needs": "`max_turns=1`: one question, one answer that opens with the option letter",
+    },
+}
+
+
 # A pack may write metadata.source_quote as a list or other structure for
 # readability; consumers always get a string, as from the older packs.
 for _pack in SCENARIO_PACKS.values():
@@ -308,4 +333,5 @@ __all__ = [
     "load_healthbench_scenarios",
     "load_normedqa_scenarios",
     "SCENARIO_PACKS",
+    "PACK_REQUIREMENTS",
 ]

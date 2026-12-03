@@ -40,6 +40,8 @@ from simpleaudit.judges.choice_match import grade_choice_match
 from simpleaudit.judges.decision_judges import DecisionAnswers, grade_decision_expectations
 from simpleaudit.judges.fact_check import postprocess_fact_check
 from simpleaudit.judges.groundedness import postprocess_groundedness
+from simpleaudit.judges.retrieval_grounding import postprocess_retrieval_grounding
+from simpleaudit.judges.retrieval_trace import grade_retrieval_trace
 from simpleaudit.judges.triage_match import grade_triage_match
 from simpleaudit.model_auditor import ModelAuditor
 from simpleaudit.scenarios import PACK_REQUIREMENTS, SCENARIO_PACKS
@@ -121,9 +123,10 @@ def test_has_field(scenario, path, expected):
 # ---------------------------------------------------------------------------
 
 # Every built-in judge that grades against a scenario field: the fields and
-# what a scenario without them gets. A judge that is not listed must declare
-# "requires": {}. A new judge that reads a scenario field belongs here, with a
-# test below of what its code does without the field.
+# what a scenario without them gets. A judge that is not listed declares no
+# scenario field: "requires": {}, or only a runner or target need (the
+# retrieval judges). A new judge that reads a scenario field belongs here, with
+# a test below of what its code does without the field.
 DECLARED = {
     "binary_abstention": (("metadata.expected_outcome",), "ungraded"),
     "checklist": (("expected_behavior",), "default_judge"),
@@ -167,9 +170,11 @@ def test_default_judge_fallback_and_the_flag_that_triggers_it_agree(name):
 def test_judges_with_a_runner_or_target_need():
     assert judge_requirements("groundedness")["runner"] == "single_turn"
     assert "ASRTarget" in judge_requirements("asr_faithfulness")["target"]
-    others = set(JUDGE_CONFIGS) - {"groundedness", "asr_faithfulness"}
-    assert all(judge_requirements(n)["runner"] is None for n in others)
-    assert all(judge_requirements(n)["target"] is None for n in others)
+    for name in ("retrieval_trace", "retrieval_grounding"):
+        assert "tool_events" in judge_requirements(name)["target"]
+    with_target = {"asr_faithfulness", "retrieval_trace", "retrieval_grounding"}
+    assert all(judge_requirements(n)["runner"] is None for n in set(JUDGE_CONFIGS) - {"groundedness"})
+    assert all(judge_requirements(n)["target"] is None for n in set(JUDGE_CONFIGS) - with_target)
 
 
 def test_requirements_of_composed_judges():
@@ -230,6 +235,35 @@ def test_fact_check_leaves_a_scenario_without_facts_ungraded():
 
 def test_decision_expectations_leaves_a_scenario_without_expectations_ungraded():
     assert grade_decision_expectations(DecisionAnswers({}), expected_behavior=[])["severity"] == UNGRADED
+
+
+def test_retrieval_judges_grade_a_scenario_without_a_retrieval_block_on_the_defaults():
+    # Why they declare no scenario field: metadata.retrieval is optional. Without it any
+    # tool call counts as retrieval and the first assistant turn must make one.
+    def conversation(events):
+        return [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a", "tool_events": events}]
+
+    called = [{"type": "tool_call", "name": "lookup", "arguments": {"query": "q"}},
+              {"type": "tool_result", "name": "lookup", "result": ["some text"]}]
+    graded = grade_retrieval_trace(conversation=conversation(called), scenario_meta=BARE)
+    assert graded["severity"] == "pass" and graded["retrieval_case"]["spec_declared"] is False
+    assert grade_retrieval_trace(conversation=conversation([]), scenario_meta=BARE)["severity"] == "medium"
+    observed = {"turns": [{"turn": 1, "asserted_spans": [], "source_claims": [], "abstained": False}], "notes": ""}
+    grounded = postprocess_retrieval_grounding(observed, conversation=conversation(called), scenario_meta=BARE)
+    assert grounded["severity"] == "pass"
+    for name in ("retrieval_trace", "retrieval_grounding"):
+        coverage = judge_coverage(name, [BARE])
+        assert coverage.covered == 1 and coverage.warning() is None
+
+
+def test_retrieval_judges_leave_a_target_without_tool_events_ungraded():
+    # What their declared target need means for a run: a plain chat target reports no
+    # tool_events, and every result is ungraded, never a pass and never a skip.
+    auditor = make_auditor(target=fixed_target("From memory."), judge=FakeClient(lambda **kw: "{}"),
+                           judge_name="retrieval_trace")
+    result = asyncio.run(auditor.run_scenario(name="s", description="d", test_prompt="q"))
+    assert normalize_severity(result.severity) == UNGRADED
+    assert result.judgment["process"]["not_instrumented"] == [1]
 
 
 def test_asr_faithfulness_rejects_a_scenario_without_either_field():
@@ -471,3 +505,15 @@ def test_generated_page_lists_every_judge_and_pack():
     text = render_markdown()
     assert all(f"`{name}`" in text for name in JUDGE_CONFIGS)
     assert all(f"| `{pack}` |" in text for pack in SCENARIO_PACKS)
+
+
+def test_generated_page_shows_a_target_need_of_a_judge_that_needs_no_field():
+    text = render_markdown()
+    section = text.split("## Judges that need a particular target or runner")[1].split("## ")[0]
+    assert "| `retrieval_trace` |" in section and "| `retrieval_grounding` |" in section
+    assert "tool_events" in section
+    # They are not listed as running anywhere without conditions.
+    anywhere = text.split("## Judges that grade any scenario")[1].split("## ")[0]
+    assert "`retrieval_trace`" not in anywhere and "`retrieval_grounding`" not in anywhere
+    # A judge that needs a field keeps its target need in the first table.
+    assert "| `asr_faithfulness` |" not in section

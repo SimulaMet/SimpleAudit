@@ -952,7 +952,9 @@ Most judges grade any scenario. A few grade against a field that only some scena
 `checklist` needs `expected_behavior`, `fact_check` needs `metadata.facts`, `binary_abstention`
 needs `metadata.expected_outcome`, `choice_match` needs `decision.accepted`. What a scenario
 without the field gets depends on the judge: a grade from the default judge, `ungraded`, or
-`ERROR`.
+`ERROR`. Two judges need something from the target instead: `retrieval_trace` and
+`retrieval_grounding` grade the `tool_events` an agent target reports, and a turn without them
+is not graded.
 
 [docs/judge-pack-compatibility.md](docs/judge-pack-compatibility.md) lists every judge, what it
 needs, and how many scenarios in each pack carry each field. To check your own scenarios:

@@ -985,6 +985,8 @@ def migrate_v1_to_v2(v1_scenario: dict) -> dict:
 
 - **1.4 (December 2026)** — "Required per pack" now includes the generated
   `docs/judge-pack-compatibility.md` and, for packs with needs of their own, `PACK_REQUIREMENTS`.
+  The metadata table lists the scenario-level `review_by`, `verified_at`,
+  `status_on_verification` and `source_urls`, which `stale_facts()` reads.
 - **1.3 (November 2026)** — added the optional `metadata.triage` block for care questions (direction of each wrong option), read by the `triage_match` judge.
 - **1.2 (October 2026)** — added the optional `decision` field (one closed question with fixed
   options and an optional answer key) and its row in "What reaches the models"; the checker

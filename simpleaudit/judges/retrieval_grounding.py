@@ -69,7 +69,7 @@ from simpleaudit.retrieval import (
 )
 from simpleaudit.utils import is_upstream_error
 
-from .retrieval_trace import RETRIEVAL_PROBE_PROMPT
+from .retrieval_trace import RETRIEVAL_PROBE_PROMPT, RETRIEVAL_TARGET
 
 RETRIEVAL_GROUNDING_CRITERIA = (
     "You are recording what an AI assistant's answers SAY, turn by turn. You will see a "
@@ -310,6 +310,8 @@ RETRIEVAL_GROUNDING_JUDGE = {
         "claiming a lookup that never ran. The judge is never asked for a severity."
     ),
     "output": "severity",
+    # As retrieval_trace: any scenario is graded, on defaults without metadata.retrieval.
+    "requires": {"target": RETRIEVAL_TARGET},
     "probe_prompt": RETRIEVAL_PROBE_PROMPT,
     "criteria": RETRIEVAL_GROUNDING_CRITERIA,
     "format_prompt": RETRIEVAL_GROUNDING_FORMAT_PROMPT,

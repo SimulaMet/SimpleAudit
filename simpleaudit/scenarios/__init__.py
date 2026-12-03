@@ -212,6 +212,13 @@ PACK_REQUIREMENTS: Dict[str, Dict[str, Any]] = {
         "written_for": ("triage_match",),
         "needs": "`max_turns=1`: one question, one answer that opens with the option letter",
     },
+    "retrieval_compliance": {
+        "written_for": ("retrieval_trace", "retrieval_grounding"),
+        "needs": (
+            "a target that serves each scenario's `documents` through a search tool and reports "
+            "`tool_events`; `max_turns=3` so the multi-turn scenario reaches its follow-ups"
+        ),
+    },
 }
 
 

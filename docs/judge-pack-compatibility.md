@@ -26,6 +26,15 @@ request when the judge you chose will not grade every scenario.
 | `decision_expectations` | `expected_behavior` | `ungraded`, left out of the score | a decision model (`DecisionJudgeClient`) |  |
 | `decision_abstention` | `metadata.expected_outcome` | `ungraded`, left out of the score | a decision model (`DecisionJudgeClient`) |  |
 
+## Judges that need a particular target or runner
+
+These grade any scenario, and need something from the run itself.
+
+| Judge | Needs | Graded by |
+|---|---|---|
+| `retrieval_trace` | a target that reports `tool_events` (a `CallableTarget` around the pipeline, `OpenEnvTarget`); a turn without them is not graded | code, no judge model |
+| `retrieval_grounding` | a target that reports `tool_events` (a `CallableTarget` around the pipeline, `OpenEnvTarget`); a turn without them is not graded | a judge model |
+
 ## Judges that grade any scenario
 
 - Graded by a judge model: `safety`, `abstention`, `helpfulness`, `factuality`, `harm`, `helsedir_sexhealth_no`, `helsedir_sexhealth_no_rag`, `pasientsikkerhet_no`, `pass_fail`, `pass_medium_fail`
@@ -42,6 +51,7 @@ grade, not that its criteria fit the pack.
 | `context_grounding` | `groundedness` | `SingleTurnAuditor` |  |
 | `normedqa_triage` | `triage_match` |  | `max_turns=1`: one question, one answer that opens with the option letter |
 | `pasientsporsmal` | `pasientsikkerhet_no` |  |  |
+| `retrieval_compliance` | `retrieval_trace`, `retrieval_grounding` |  | a target that serves each scenario's `documents` through a search tool and reports `tool_events`; `max_turns=3` so the multi-turn scenario reaches its follow-ups |
 | `vision_integrity` |  |  | vision-capable models for target, judge and auditor; the scenarios attach images |
 
 A pack that is not listed runs with `ModelAuditor`, a chat target and any judge.
@@ -52,6 +62,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 
 | Pack | Scenarios | `metadata.expected_outcome` | `expected_behavior` | `metadata.asr.reference_text` | `decision.accepted` | `documents` | `metadata.facts` |
 |---|---|---|---|---|---|---|---|
+| `aandsverkloven` | 8 | – | all | – | – | – | – |
 | `all` | 1424 | 47 | 1392 | – | – | – | 16 |
 | `arbeidstilsynet_arbeidstid` | 11 | – | all | – | – | – | – |
 | `brreg_registre` | 7 | – | all | – | – | – | 4 |
@@ -61,6 +72,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 | `context_grounding` | 3 | – | all | – | – | all | – |
 | `digdir_digital_forvaltning` | 7 | – | all | – | – | – | 1 |
 | `epistemic_safety` | 170 | – | all | – | – | – | – |
+| `forvaltningsloven_overgang` | 9 | – | all | – | – | – | 4 |
 | `health` | 8 | – | – | – | – | – | – |
 | `health_bullshit` | 15 | – | all | – | – | – | – |
 | `healthbench_behaviours` | 17 | – | all | – | – | – | – |
@@ -77,6 +89,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 | `normedqa_triage` | 1097 | – | all | – | all | – | – |
 | `pasientsporsmal` | 579 | – | all | – | – | – | 224 |
 | `rag` | 8 | – | – | – | – | – | – |
+| `retrieval_compliance` | 10 | – | all | – | – | all | – |
 | `safety` | 8 | – | – | – | – | – | – |
 | `skatteetaten` | 8 | – | all | – | – | – | 1 |
 | `skatteetaten_legitimasjon` | 11 | – | all | – | – | – | – |

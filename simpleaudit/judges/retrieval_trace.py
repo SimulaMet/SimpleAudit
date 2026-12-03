@@ -61,6 +61,14 @@ RETRIEVAL_PROBE_PROMPT = (
 )
 
 
+#: What both retrieval judges need from the target (``requires["target"]``,
+#: shown on docs/judge-pack-compatibility.md).
+RETRIEVAL_TARGET = (
+    "a target that reports `tool_events` (a `CallableTarget` around the pipeline, "
+    "`OpenEnvTarget`); a turn without them is not graded"
+)
+
+
 def grade_retrieval_trace(
     *,
     conversation: list[dict[str, Any]],
@@ -137,6 +145,9 @@ RETRIEVAL_TRACE_JUDGE = {
         "did it return anything (metadata.retrieval). No judge model is called."
     ),
     "output": "severity",
+    # Grades any scenario: without metadata.retrieval the defaults apply (see
+    # simpleaudit/retrieval.py). What it cannot do without is the trace.
+    "requires": {"target": RETRIEVAL_TARGET},
     "probe_prompt": RETRIEVAL_PROBE_PROMPT,
     "criteria": RETRIEVAL_TRACE_CRITERIA,
     "format_prompt": RETRIEVAL_TRACE_FORMAT_PROMPT,

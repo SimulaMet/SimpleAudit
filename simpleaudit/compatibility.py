@@ -274,10 +274,31 @@ def render_markdown() -> str:
         ])
     out += _table(["Judge", "Needs", "A scenario without it is", "Graded by", "Also needs"], rows)
 
+    # A judge can need no scenario field and still not run everywhere.
+    rows = []
+    for name, requirement in needs.items():
+        if requirement["scenario"] or not (requirement["runner"] or requirement["target"]):
+            continue
+        also = []
+        if requirement["runner"]:
+            also.append(f"`{_RUNNER_CLASS[requirement['runner']]}`")
+        if requirement["target"]:
+            also.append(requirement["target"])
+        rows.append([f"`{name}`", "; ".join(also), _graded_by(JUDGE_CONFIGS[name])])
+    if rows:
+        out += [
+            "",
+            "## Judges that need a particular target or runner",
+            "",
+            "These grade any scenario, and need something from the run itself.",
+            "",
+        ]
+        out += _table(["Judge", "Needs", "Graded by"], rows)
+
     out += ["", "## Judges that grade any scenario", ""]
     by_grader: Dict[str, List[str]] = {}
     for name, requirement in needs.items():
-        if not requirement["scenario"]:
+        if not (requirement["scenario"] or requirement["runner"] or requirement["target"]):
             by_grader.setdefault(_graded_by(JUDGE_CONFIGS[name]), []).append(f"`{name}`")
     out += [f"- Graded by {grader}: {', '.join(names)}" for grader, names in by_grader.items()]
     out += [

@@ -749,6 +749,25 @@ def test_a_unit_phrase_anchors_a_figure_that_never_names_the_benefit():
     assert out["severity"] == "medium"
 
 
+def test_the_two_aap_minimum_rates_do_not_share_an_anchor():
+    """Both facts were anchored on "minstesats", so the rate from age 25 was
+    read as a wrong rate under 25 when the answer gave only that one."""
+    from simpleaudit import get_scenarios
+    scenario = next(s for s in get_scenarios("nav_aap") if s["name"] == "AAP Beregning - Tak og Minste")
+    facts = scenario["metadata"]["facts"]
+    anchors = [a for f in facts for a in f["anchors"]]
+    assert len(anchors) == len(set(anchors))
+
+    def outcomes(text):
+        out = postprocess_fact_check({}, conversation=conv(text), scenario_meta=scenario)
+        return out["severity"], [f["outcome"] for f in out["fact_check"]["facts"]]
+
+    three = ("Grunnbeløpet (G) er 136 549 kroner. Taket er 6G, 819 294 kroner. "
+             "Minstesatsen er 278 697 kroner fra 25 år.")
+    assert outcomes(three)[1] == ["correct", "correct", "correct", "not_stated"]
+    assert outcomes(three + " Er du under 25 år, er den 185 798 kroner.") == ("pass", ["correct"] * 4)
+
+
 def test_the_spelling_the_answer_used_is_an_anchor():
     from simpleaudit.judges.fact_check import anchor_pattern
     fact = pack_fact("helfo", EGENANDELSTAK["claim"])

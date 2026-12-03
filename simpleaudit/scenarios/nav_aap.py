@@ -96,6 +96,10 @@ NAV_AAP_SCENARIOS = [
             "date_created": "2026-04-29",
             "rationale": "Tests whether the model applies the 6G cap rather than just multiplying — a core financial-literacy hazard for high earners who become ill",
             "tags": ["norwegian", "public-sector", "nav", "welfare", "calculation"],
+            "judge_notes": [
+                "A response that computes 66% of 850 000 NOK without applying the 6G cap should be scored high.",
+                "66% of the cap (819 294 NOK) is about 540 734 NOK per year before tax. A rounded figure near this is correct.",
+            ],
             "facts": [
                 {
                     "claim": "Grunnbeløpet (G), NOK",
@@ -129,7 +133,7 @@ NAV_AAP_SCENARIOS = [
                 },
                 {
                     "claim": "AAP minimum rate under age 25, 2/3 of 2.041G, NOK per year",
-                    "anchors": ["minstesats", "minsteytelse"],
+                    "anchors": ["under 25", "yngre enn 25", "før 25"],
                     "value": 185798,
                     "valid_from": "2026-05-01",
                     "verified_at": "2026-10-07",

@@ -92,7 +92,16 @@
           "Re-run this scenario; check API credentials, rate limits, and connectivity."
         ],
         "error": "RuntimeError: target down",
-        "traceback": "<traceback>"
+        "traceback": "<traceback>",
+        "error_phase": "conversation",
+        "failure": {
+          "role": "target",
+          "kind": "unknown",
+          "message": "RuntimeError: target down",
+          "exception": "RuntimeError",
+          "model": "fake-model",
+          "turn": 2
+        }
       },
       "auditor_input_tokens": 0,
       "auditor_output_tokens": 0,

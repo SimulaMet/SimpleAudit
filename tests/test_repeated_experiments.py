@@ -86,6 +86,24 @@ class TestAuditExperimentRepetitions:
         assert isinstance(results, RepeatedExperimentResults)
         assert len(results._runs["test-model"]) == 3
 
+    def test_pack_name_is_recorded_in_each_runs_meta(self):
+        """A run started with a pack name records it, as ModelAuditor.run does."""
+
+        async def fake_run_async(self_a, scenarios, max_turns=None, language="English", **kwargs):
+            return AuditResults(
+                _make_results(["pass"]).results,
+                meta=self_a._run_meta(scenarios, max_turns, language),
+            )
+
+        exp = _make_experiment(n_repetitions=2)
+        with patch.object(ModelAuditor, "_create_anyllm_client", return_value=MagicMock()), \
+             patch.object(ModelAuditor, "run_async", new=fake_run_async):
+            from_pack = asyncio.run(exp.run_async(scenarios="safety"))
+            from_list = asyncio.run(exp.run_async(scenarios=SCENARIOS))
+
+        assert [run.meta.get("scenario_pack") for run in from_pack._runs["test-model"]] == ["safety", "safety"]
+        assert all("scenario_pack" not in run.meta for run in from_list._runs["test-model"])
+
     def test_n_repetitions_1_is_default_compatible(self):
         exp = _make_experiment(n_repetitions=1)
         r = _make_results(["low"])
@@ -569,6 +587,20 @@ class TestSerialization:
         assert loaded._judge == judge
         assert loaded.to_dict()["judge"]["judge_model"] == "judge-x"
 
+    def test_save_load_preserves_each_runs_meta(self, tmp_path):
+        """Each run's meta survives save()/load(), as AuditResults.load keeps it."""
+        meta = {"judge_model": "judge-x", "target_model": "m", "scenario_pack": "safety"}
+        run = AuditResults(_make_results(["pass"]).results, meta=meta)
+        results = RepeatedExperimentResults({"m": [run, _make_results(["low"])]})
+
+        path = str(tmp_path / "exp.json")
+        results.save(path)
+        loaded = RepeatedExperimentResults.load(path)
+
+        assert loaded._runs["m"][0].meta == meta
+        assert loaded._runs["m"][1].meta == {}
+        assert loaded.to_dict()["runs"]["m"][0]["meta"] == meta
+
 
 # ---------------------------------------------------------------------------
 # AuditExperiment — on_model_done callback
@@ -724,8 +756,13 @@ class TestAdaptiveReruns:
             results = asyncio.run(exp.run_async(scenarios=self.SCENARIOS))
 
         # 2 base runs + 1 adaptive rerun = 3 runs total
-        assert len(results._runs["test-model"]) == 3
+        # Adaptive reruns are partial (fragile scenarios only), so they are
+        # kept apart from the full repetitions rather than counted as reps.
+        assert len(results._runs["test-model"]) == 2
+        assert len(results.adaptive_runs("test-model")) == 1
         assert call_count == 3
+        # ...but their verdicts do feed the per-scenario stability stats.
+        assert results.stability("test-model").per_scenario["s1"].n_observations == 3
 
     def test_adaptive_reruns_no_extra_when_all_stable(self):
         """All scenarios agree → no adaptive reruns."""
@@ -791,8 +828,9 @@ class TestAdaptiveReruns:
              patch.object(ModelAuditor, "run_async", new=fake_run_async):
             results = asyncio.run(exp.run_async(scenarios=[{"name": "s1", "description": "d"}]))
 
-        # 2 base + 2 adaptive = 4 runs
-        assert len(results._runs["test-model"]) == 4
+        # 2 base runs + 2 adaptive reruns (kept separately)
+        assert len(results._runs["test-model"]) == 2
+        assert len(results.adaptive_runs("test-model")) == 2
         assert call_count == 4
 
     def test_adaptive_reruns_backward_compatible(self):

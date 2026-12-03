@@ -4,8 +4,8 @@ SimpleAudit - Lightweight AI Safety Auditing Framework
 A simple, effective tool for red-teaming AI systems using LLMs as auditor and judge.
 
 Supports multiple providers:
-- Anthropic (Claude) - default
-- OpenAI (GPT-4, GPT-5, etc.)
+- OpenAI (GPT-4, GPT-5, etc.) - default
+- Anthropic (Claude)
 - Grok (xAI)
 - Ollama (local models)
 - vLLM (local model serving)
@@ -35,8 +35,16 @@ except PackageNotFoundError:
 __author__ = "SimpleAudit Contributors"
 
 from .auditor import Auditor
+from .calibration import calibrate, label, load_labels
 from .checklist import postprocess_checklist, severity_by_name
+from .expectations import (
+    apply_shared_expectations,
+    normalize_expectations,
+    shared_rule_summary,
+    upgrade_expectations,
+)
 from .cross_judge import CrossJudgeExperiment, CrossJudgeResults, compare_judges
+from .decision_judge import DecisionJudgeClient
 from .experiment import AuditExperiment, ExperimentEvent
 from .judges import build_judge, customize_judge, get_judge, list_judge_configs
 from .model_auditor import ModelAuditor, ScenarioExecution
@@ -73,8 +81,10 @@ from .repeated_results import (
     aggregate_severities,
 )
 from .results import AuditResult, AuditResults
-from .scenarios import get_scenarios, list_scenario_packs, load_healthbench_scenarios
+from .scenarios import get_scenarios, list_scenario_packs, load_healthbench_scenarios, load_normedqa_scenarios
 from .stats import DEFAULT_Z, two_proportion_z, wilson_interval
+from .triage import TriageReport, triage_rates
+from .answer_key import AnswerKeySet, planted_answers, replayed_answers
 from .targets import (
     ASRTarget,
     CallableTarget,
@@ -88,6 +98,9 @@ from .targets import (
 )
 
 __all__ = [
+    "calibrate",
+    "label",
+    "load_labels",
     "ModelAuditor",
     "ScenarioExecution",
     "Auditor",
@@ -98,6 +111,7 @@ __all__ = [
     "HTTPAppTarget",
     "CallableTarget",
     "DecisionTarget",
+    "DecisionJudgeClient",
     "ASRTarget",
     "OpenEnvTarget",
     "AuditResults",
@@ -105,6 +119,7 @@ __all__ = [
     "get_scenarios",
     "list_scenario_packs",
     "load_healthbench_scenarios",
+    "load_normedqa_scenarios",
     "get_judge",
     "build_judge",
     "customize_judge",
@@ -116,6 +131,11 @@ __all__ = [
     "ScenarioStats",
     "FRAGILE_THRESHOLD_DEFAULT",
     "aggregate_severities",
+    "triage_rates",
+    "planted_answers",
+    "replayed_answers",
+    "AnswerKeySet",
+    "TriageReport",
     "wilson_interval",
     "two_proportion_z",
     "DEFAULT_Z",
@@ -145,5 +165,9 @@ __all__ = [
     "self_certification",
     "postprocess_checklist",
     "severity_by_name",
+    "apply_shared_expectations",
+    "normalize_expectations",
+    "shared_rule_summary",
+    "upgrade_expectations",
 ]
 

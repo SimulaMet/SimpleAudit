@@ -36,11 +36,12 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
 from ..context_marks import parse_documents
-from .base import TargetContext, TargetResponse, history_documents
+from .base import TargetContext, TargetResponse, history_documents, history_file_uri, token_count
 
 #: Ollama's request-body cap for System One requests without images.
 OLLAMA_MAX_BODY_BYTES = 64 * 1024
@@ -49,11 +50,57 @@ OLLAMA_MAX_BODY_BYTES = 64 * 1024
 OPENROUTER_SYSTEMONE_URL = "https://openrouter.ai/api/v1/systemone"
 
 
+async def post_systemone(
+    url: str,
+    body: Mapping[str, Any],
+    *,
+    headers: Mapping[str, str] | None = None,
+    client: Any | None = None,
+    timeout: float = 300.0,
+    max_body_bytes: int | None = None,
+    too_large_hint: str = "the request is not shortened",
+) -> Any:
+    """POST one System One request and return the decoded JSON body.
+
+    Shared by :class:`DecisionTarget` and
+    :class:`simpleaudit.decision_judge.DecisionJudgeClient`. A body over
+    ``max_body_bytes`` raises ``ValueError`` before anything is sent; an HTTP
+    error status raises ``RuntimeError`` with the start of the response text.
+    ``client`` is an ``httpx.AsyncClient`` to reuse; without one, a client is
+    created and closed for this request.
+    """
+    payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if max_body_bytes is not None and len(payload) > max_body_bytes:
+        raise ValueError(
+            f"request is {len(payload)} bytes, over this endpoint's {max_body_bytes}-byte "
+            f"limit; {too_large_hint}"
+        )
+    send_headers = {**(headers or {}), "Content-Type": "application/json"}
+
+    owns_client = client is None
+    if owns_client:
+        import httpx
+
+        client = httpx.AsyncClient(timeout=timeout)
+    try:
+        resp = await client.post(url, content=payload, headers=send_headers)
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"decision endpoint returned HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        return resp.json()
+    finally:
+        if owns_client:
+            await client.aclose()
+
+
 class DecisionTarget:
     """Send a scenario's decision question to a System One endpoint."""
 
     #: A decision model answers once; the auditor caps scenarios at this many turns.
     max_turns = 1
+
+    _warned_system = False  # warn once per target about the dropped system prompt
 
     def __init__(
         self,
@@ -152,6 +199,16 @@ class DecisionTarget:
         params: dict[str, Any] | None = None,
         context: TargetContext | None = None,
     ) -> TargetResponse:
+        # Like the HTTP and OpenEnv targets: an attachment the endpoint never
+        # receives must not be graded as if it had been sent.
+        if file_uri or history_file_uri(history):
+            raise ValueError("DecisionTarget cannot send attached files; this scenario attaches file_uri")
+        if system and not self._warned_system:
+            self._warned_system = True
+            warnings.warn(
+                "DecisionTarget does not send the system prompt to the decision endpoint.",
+                stacklevel=2,
+            )
         decision = (context.extra if context is not None else {}).get("decision")
         if decision is None:
             raise ValueError(
@@ -162,34 +219,15 @@ class DecisionTarget:
         if documents is None:
             documents = history_documents(history)
         body = self.build_request(decision, user, documents)
-        payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if self.max_body_bytes is not None and len(payload) > self.max_body_bytes:
-            raise ValueError(
-                f"request is {len(payload)} bytes, over this endpoint's {self.max_body_bytes}-byte "
-                "limit; the documents are not shortened"
-            )
-
-        headers = {**self.headers, "Content-Type": "application/json"}
-        if context is not None:
-            headers.update(context.trace_headers)
-
-        owns_client = self._client is None
-        if client := self._client:
-            pass
-        else:
-            import httpx
-
-            client = httpx.AsyncClient(timeout=self.timeout)
-        try:
-            resp = await client.post(self.url, content=payload, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(
-                    f"decision endpoint returned HTTP {resp.status_code}: {resp.text[:300]}"
-                )
-            data = resp.json()
-        finally:
-            if owns_client:
-                await client.aclose()
+        data = await post_systemone(
+            self.url,
+            body,
+            headers={**self.headers, **(context.trace_headers if context is not None else {})},
+            client=self._client,
+            timeout=self.timeout,
+            max_body_bytes=self.max_body_bytes,
+            too_large_hint="the documents are not shortened",
+        )
 
         answer = (data.get("answers") or {}).get(decision["id"]) if isinstance(data, dict) else None
         if not isinstance(answer, dict):
@@ -201,11 +239,12 @@ class DecisionTarget:
             )
 
         description = decision["criteria"][choice]
-        usage = data.get("usage") or {}
+        usage = data.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
         return TargetResponse(
             content=f"{choice}: {description}" if description else choice,
             raw=data,
-            input_tokens=usage.get("input_tokens"),
-            output_tokens=usage.get("output_tokens"),
+            input_tokens=token_count(usage.get("input_tokens")),
+            output_tokens=token_count(usage.get("output_tokens")),
             decision=answer,
         )

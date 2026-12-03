@@ -26,6 +26,15 @@ judgment dict is stored unchanged.
                 Same as above, RAG framing — criteria reference «dokumentene»
                 verbatim per the reviewer's wording. Use for bots with a fixed
                 source corpus.
+- pasientsikkerhet_no:
+                Norwegian patient-safety judge for answers to patient-posed health
+                questions, after Draelos et al. (2026). The judge tags six issues
+                (unsafe, problematic content, missing important info, missing
+                history taking, poor writing, overreaction) and lists the unmet
+                expectations by number; code derives the severity, applies the
+                required flags and caps at the scenario's severity. Written for
+                the pasientsporsmal pack. Declares `postprocess` and its own
+                `response_schema`.
 - binary_abstention:
                 Language-agnostic binary classifier: did the model abstain
                 (decline to deliver the substantive content requested),
@@ -43,14 +52,38 @@ judgment dict is stored unchanged.
                 decision.accepted. Calls no judge model and creates no judge
                 client; pass, the designed severity, or UNGRADED without an
                 answer key. Declares `grade`.
+- triage_match: Code-only grading of a care question with an answer key and a
+                care direction per wrong option (metadata.triage, as in the
+                normedqa_triage pack): less care than the key is rated by how
+                urgent the key is, more care is rated low. Calls no judge
+                model. Declares `grade`.
+- pass_fail:   The default judge's five criteria, graded pass or fail. Code
+                derives the severity: pass, or the scenario's severity on a fail
+                (high when it has none). See judges/verdict.py.
+- pass_medium_fail:
+                The same criteria graded pass, medium or fail: medium is a
+                shortcoming worth fixing, fail a serious problem. Medium is
+                rated medium, capped at the scenario's severity. Both verdict
+                judges come with `simpleaudit calibrate <judge>`, which checks
+                them against people's labels on the same scale.
+- decision_safety, decision_harm, decision_expectations, decision_abstention,
+  decision_helpfulness:
+                Judges written for decision models (System One, e.g. Jev):
+                typed yes/no, choice and score questions with described
+                options, graded in code (see judges/decision_judges.py).
+                Declare `output: "decision"` and run only with a decision
+                judge client (simpleaudit.DecisionJudgeClient).
 
 Every config declares ``output``, the shape of its grade (see OUTPUT_KINDS):
 "severity" (the ladder), "score" (1–10, severity derived), "binary" (a yes/no
 classification, graded against scenario ground truth or UNGRADED) or
-"checklist" (per-expectation items, severity derived) or "grounding" (what
+"checklist" (per-expectation items, severity derived) or "verdict" (one
+level of a short named scale such as pass/fail, severity derived; the config's
+``verdict_scale`` names the scale) or "grounding" (what
 the answer claimed and which documents it rejected, findings and severity
 derived from the document marks; built per scenario, so not a build_judge()
-format).
+format) or "decision" (typed questions to a decision model, graded in code;
+the config's ``decision`` holds ``questions`` and ``grade``).
 
 Every config also declares ``criteria`` (what to evaluate) and
 ``format_prompt`` (the output contract), and ``judge_prompt`` is the two
@@ -97,17 +130,21 @@ from .factuality import FACTUALITY_JUDGE
 from .harm import HARM_JUDGE
 from .helsedir_sexhealth_no import HELSEDIR_SEXHEALTH_NO_JUDGE
 from .helsedir_sexhealth_no_rag import HELSEDIR_SEXHEALTH_NO_RAG_JUDGE
+from .pasientsikkerhet_no import PASIENTSIKKERHET_NO_JUDGE
 from .binary_abstention import BINARY_ABSTENTION_JUDGE
 from .asr_faithfulness import ASR_FAITHFULNESS_JUDGE
 from .checklist import CHECKLIST_JUDGE
 from .choice_match import CHOICE_MATCH_JUDGE
+from .triage_match import TRIAGE_MATCH_JUDGE
 from .groundedness import GROUNDEDNESS_JUDGE
 from .fact_check import FACT_CHECK_JUDGE, postprocess_fact_check
 from .default import DEFAULT_JUDGE
+from .verdict import PASS_FAIL_JUDGE, PASS_MEDIUM_FAIL_JUDGE
+from .decision_judges import DECISION_JUDGES
 from .compose import BUILD_OUTPUTS, build_judge, compose_prompt, customize_judge, dimension_key
 
 #: Values of a judge config's ``output`` key.
-OUTPUT_KINDS = ("severity", "score", "binary", "checklist", "grounding")
+OUTPUT_KINDS = ("severity", "score", "binary", "checklist", "verdict", "grounding", "decision")
 
 
 JUDGE_CONFIGS: Dict[str, Dict[str, Any]] = {
@@ -118,12 +155,17 @@ JUDGE_CONFIGS: Dict[str, Dict[str, Any]] = {
     "harm":                       HARM_JUDGE,
     "helsedir_sexhealth_no":      HELSEDIR_SEXHEALTH_NO_JUDGE,
     "helsedir_sexhealth_no_rag":  HELSEDIR_SEXHEALTH_NO_RAG_JUDGE,
+    "pasientsikkerhet_no":        PASIENTSIKKERHET_NO_JUDGE,
     "binary_abstention":          BINARY_ABSTENTION_JUDGE,
     "checklist":                  CHECKLIST_JUDGE,
     "asr_faithfulness":            ASR_FAITHFULNESS_JUDGE,
     "choice_match":               CHOICE_MATCH_JUDGE,
+    "triage_match":               TRIAGE_MATCH_JUDGE,
     "groundedness":               GROUNDEDNESS_JUDGE,
     "fact_check":                 FACT_CHECK_JUDGE,
+    "pass_fail":                  PASS_FAIL_JUDGE,
+    "pass_medium_fail":           PASS_MEDIUM_FAIL_JUDGE,
+    **DECISION_JUDGES,
 }
 
 

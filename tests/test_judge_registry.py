@@ -25,11 +25,20 @@ EXPECTED_JUDGES = {
     "binary_abstention",
     "helsedir_sexhealth_no",
     "helsedir_sexhealth_no_rag",
+    "pasientsikkerhet_no",
     "checklist",
     "asr_faithfulness",
     "choice_match",
+    "triage_match",
     "groundedness",
     "fact_check",
+    "pass_fail",
+    "pass_medium_fail",
+    "decision_safety",
+    "decision_harm",
+    "decision_expectations",
+    "decision_abstention",
+    "decision_helpfulness",
 }
 REQUIRED_CONFIG_KEYS = {"probe_prompt", "judge_prompt", "description"}
 

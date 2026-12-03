@@ -36,6 +36,7 @@ CONFORMING_PACKS = [
     "forvaltningsloven_overgang",
     "pasientsporsmal",
     "normedqa_triage",
+    "retrieval_compliance",
 ]
 
 

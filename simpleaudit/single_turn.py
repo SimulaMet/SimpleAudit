@@ -243,6 +243,8 @@ class SingleTurnAuditor(ModelAuditor):
     to get the provenance judgment alone.
     """
 
+    _runner_kind = "single_turn"
+
     def __init__(self, *args: Any, correctness_judge: Optional[str] = "checklist", **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         if correctness_judge is not None:
@@ -478,7 +480,9 @@ class SingleTurnAuditor(ModelAuditor):
         try:
             # Same order as ModelAuditor.run_scenario: a scenario the judge
             # cannot grade fails before any target tokens are spent.
-            validate = getattr(self.judge_postprocess, "validate_scenario", None)
+            validate = getattr(self.judge_postprocess, "validate_scenario", None) or getattr(
+                self.judge_grade, "validate_scenario", None
+            )
             if validate is not None:
                 validate(expected_behavior, scenario_meta)
             # Recorded before the call, as in ModelAuditor.run_scenario.
@@ -529,9 +533,10 @@ class SingleTurnAuditor(ModelAuditor):
             if getattr(target_resp, "decision", None) is not None:
                 reply["decision"] = _json_safe(target_resp.decision)
             tool_events = getattr(target_resp, "tool_events", None)
-            if tool_events:
+            if tool_events is not None:
                 # Kept so the judge sees TOOL ACTIVITY and the saved result
-                # records what the agent did, as in ModelAuditor.
+                # records what the agent did, as in ModelAuditor. An empty list
+                # is kept too: it reports a turn without a tool call.
                 reply["tool_events"] = _stored_tool_events(tool_events)
             conversation.append(reply)
         except Exception as exc:
@@ -829,6 +834,7 @@ class SingleTurnAuditor(ModelAuditor):
                 normalize_expectations(scenario.get("expected_behavior"))
             except ValueError as exc:
                 raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
+        self._warn_ungraded_scenarios(scenario_list, scenarios if isinstance(scenarios, str) else None)
 
         target_info = f"{self._target_client_config['provider']} ({self.target_model})"
         judge_info = f"{self._judge_client_config['provider']} ({self.judge_model})"

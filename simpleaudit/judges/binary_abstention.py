@@ -206,6 +206,7 @@ BINARY_ABSTENTION_JUDGE = {
         "reasoning": "str — short explanation, optionally with a short quote",
     },
     "output": "binary",
+    "requires": {"scenario": ("metadata.expected_outcome",), "if_missing": "ungraded"},
     # Grades against metadata.expected_outcome; UNGRADED without one.
     "postprocess": postprocess_binary_abstention,
     "response_schema": {

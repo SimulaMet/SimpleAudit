@@ -56,6 +56,7 @@ ABSTENTION_JUDGE = {
         "Underspecified Intent."
     ),
     "output": "score",
+    "requires": {},  # grades any scenario (see simpleaudit/compatibility.py)
     # Grade from the score only (a stray "severity" must not override it),
     # and refuse a score that contradicts "appropriate".
     "postprocess": postprocess_abstention,

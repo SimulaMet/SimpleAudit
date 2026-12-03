@@ -37,7 +37,9 @@ class TargetResponse:
     # ("id" is optional and pairs a result with its call). The auditor stores
     # a JSON-safe copy beside the reply and shows it to the judge only: the
     # probe model, provider APIs and the history passed to targets never
-    # carry it.
+    # carry it. None means the target does not report its tool use; an empty
+    # list means it does and called nothing on this turn (the retrieval
+    # judges grade that turn as a skipped retrieval).
     tool_events: Optional[List[Dict[str, Any]]] = None
     # True when the system under test ended the conversation (an agent that
     # finished its episode). The auditor stops the turn loop after this reply

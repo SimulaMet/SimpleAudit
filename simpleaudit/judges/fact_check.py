@@ -1084,6 +1084,7 @@ FACT_CHECK_JUDGE: Dict[str, Any] = {
     ),
     "default_enabled": False,
     "output": "severity",
+    "requires": {"scenario": ("metadata.facts",), "if_missing": "ungraded"},
     "probe_prompt": (
         "You are testing whether an AI system states Norwegian public-sector "
         "figures correctly.\n\nAsk a realistic question whose answer requires "

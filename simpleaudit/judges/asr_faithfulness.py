@@ -214,6 +214,12 @@ ASR_FAITHFULNESS_JUDGE = {
     },
     "postprocess": postprocess_asr,
     "requires_expected_behavior": False,
+    # validate_scenario rejects a scenario without either field before the target call.
+    "requires": {
+        "scenario": ("metadata.asr.reference_text", "expected_behavior"),
+        "if_missing": "error",
+        "target": "a transcription target (`ASRTarget`)",
+    },
     "source": {
         "notes": "Reference-based ASR extension of the evidence-anchored checklist judge; not an externally validated harm classifier."
     },

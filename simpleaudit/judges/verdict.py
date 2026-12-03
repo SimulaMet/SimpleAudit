@@ -226,6 +226,7 @@ def _verdict_judge(
         "name": name,
         "description": description,
         "output": "verdict",
+        "requires": {},  # grades any scenario (see simpleaudit/compatibility.py)
         "verdict_scale": scale,
         "verdict_levels": list(levels),
         "probe_prompt": DEFAULT_PROBE_PROMPT,

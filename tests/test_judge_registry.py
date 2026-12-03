@@ -31,6 +31,8 @@ EXPECTED_JUDGES = {
     "choice_match",
     "triage_match",
     "groundedness",
+    "retrieval_trace",
+    "retrieval_grounding",
     "fact_check",
     "pass_fail",
     "pass_medium_fail",

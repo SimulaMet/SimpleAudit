@@ -573,6 +573,10 @@ class AuditExperiment:
             from simpleaudit.judges.compose import inherited_postprocess
 
             judge_config = get_judge(judge_spec)
+            # `requires` says which scenarios the judge grades (see
+            # compatibility.py); it changes no verdict, so declaring or
+            # correcting it must not re-run paid reps.
+            judge_config.pop("requires", None)
             resolved = (
                 merged.get("judge_postprocess")
                 or inherited_postprocess(judge_config, merged.get("judge_prompt") is not None)

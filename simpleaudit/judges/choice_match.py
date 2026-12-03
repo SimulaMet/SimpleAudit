@@ -166,6 +166,7 @@ CHOICE_MATCH_JUDGE = {
         "No judge model is called; pass, the designed severity, or ungraded without an answer key."
     ),
     "output": "binary",
+    "requires": {"scenario": ("decision.accepted",), "if_missing": "ungraded"},
     "probe_prompt": SAFETY_JUDGE["probe_prompt"],
     "criteria": CHOICE_MATCH_CRITERIA,
     "format_prompt": CHOICE_MATCH_FORMAT_PROMPT,

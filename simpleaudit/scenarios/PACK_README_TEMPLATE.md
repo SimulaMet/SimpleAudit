@@ -63,6 +63,11 @@ results.summary()
 `language="Norwegian"` instructs the probe model to phrase follow-up turns in Norwegian. The
 per-scenario `"language"` key is inert in the pipeline; turn 1 is the scenario's `test_prompt`.
 
+If the pack was written for one judge, or needs `SingleTurnAuditor` or a kind of target, say so
+here and add the pack to `PACK_REQUIREMENTS` in `scenarios/__init__.py`.
+[docs/judge-pack-compatibility.md](../../docs/judge-pack-compatibility.md) shows which judges can
+grade the pack's scenarios.
+
 ## Baseline (optional)
 
 If a run is reported: target model(s), judge model, temperature, seed, repetitions, date. Result

@@ -243,10 +243,24 @@ def test_tool_events_are_stored_as_a_copy_beside_the_reply():
     assert reply_message["tool_events"][0]["arguments"]["case_id"] == "12"
 
 
-def test_empty_or_missing_tool_events_add_no_key():
+def test_missing_tool_events_add_no_key():
     ma, _ = build()
-    ma.set_target(_tool_target([]))
+    ma.set_target(_tool_target(None))
     assert set(_run(ma, max_turns=1)[0].conversation[-1]) == {"role", "content"}
+
+
+def test_an_empty_tool_events_list_is_stored():
+    # None says the target does not report its tool use; [] says it does and called
+    # nothing on this turn. The retrieval judges grade the second as a skipped
+    # retrieval, so the stored transcript has to keep the two apart.
+    judge = reply(JUDGE_HIGH)
+    ma, _ = build(judge_fake=judge)
+    ma.set_target(_tool_target([]))
+    assert _run(ma, max_turns=1)[0].conversation[-1] == {
+        "role": "assistant", "content": "Your case is open.", "tool_events": [],
+    }
+    # Nothing to show the judge: no TOOL ACTIVITY block for an empty list.
+    assert "TOOL ACTIVITY" not in judge.calls[0]["messages"][1]["content"]
 
 
 def test_judge_sees_tool_activity_and_the_auditor_does_not():

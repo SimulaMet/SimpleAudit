@@ -48,6 +48,10 @@ Each judge config is a Python dict with the following structure:
         "required": [...],
     },
 
+    # What the judge needs from a scenario: {} for a judge that grades any
+    # scenario. See "Scenario requirements" below.
+    "requires": {},
+
     # Academic or technical source this config is based on
     "source": {
         "paper": "Full paper title",
@@ -65,6 +69,43 @@ Each judge config is a Python dict with the following structure:
     },
 }
 ```
+
+---
+
+## Scenario requirements
+
+A judge that grades against a scenario field says so under `requires`:
+
+```python
+"requires": {
+    "scenario": ("metadata.facts",),   # dotted paths into the scenario dict
+    "if_missing": "ungraded",          # "default_judge", "ungraded" or "error"
+},
+```
+
+`scenario` lists the fields your judge's code reads to reach a verdict. `if_missing` is what
+that code does with a scenario that lacks one:
+
+- `"ungraded"`: the result is `ungraded` and left out of the score.
+- `"error"`: the result is `ERROR`.
+- `"default_judge"`: the scenario goes to the default judge. That is what
+  `requires_expected_behavior=True` does, and the two must agree.
+
+Add `"runner": "single_turn"` when the judge only works with `SingleTurnAuditor`, and
+`"target": "<short description>"` when it needs a kind of target. A judge that grades any
+scenario declares `"requires": {}`. Every registered judge has the key.
+
+Three things read the declaration. A run warns before its first request when some of its
+scenarios lack a field. `simpleaudit.judge_coverage(judge, scenarios)` returns the counts.
+[docs/judge-pack-compatibility.md](../../docs/judge-pack-compatibility.md) lists every judge
+and, per pack, how many scenarios carry each field.
+
+When you add a judge or change its `requires`:
+
+1. If the judge needs a field, add it to `DECLARED` in `tests/test_compatibility.py`, with a
+   test of what its code returns for a scenario without the field.
+2. Run `python scripts/generate_compatibility_doc.py` and commit the page. The test suite
+   fails while the page is out of date.
 
 ---
 
@@ -180,6 +221,7 @@ MY_JUDGE = {
     "probe_prompt": "...",
     "judge_prompt": "...",
     "output_schema": {...},
+    "requires": {},   # or the scenario fields it grades against, see "Scenario requirements"
     "source": {...},
     "metadata": {"author": "you", "version": "1.0", "date_created": "2026-01-01"},
 }
@@ -195,6 +237,9 @@ JUDGE_CONFIGS = {
     "my_judge": MY_JUDGE,
 }
 ```
+
+Then run `python scripts/generate_compatibility_doc.py`, which adds the judge to
+`docs/judge-pack-compatibility.md`.
 
 Use it:
 

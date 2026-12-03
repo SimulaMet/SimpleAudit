@@ -38,6 +38,9 @@ Available packs:
 - nb_kryss_ordning: National Library cross-scheme transfer, 13 scenarios in 6 matched pairs
 - context_grounding: Marked retrieval context — counterfactual, superseded and
   lower-authority chunks (3 scenarios, requires SingleTurnAuditor; not part of 'all')
+- retrieval_compliance: Does a RAG system retrieve when its pipeline requires it — retrieval
+  skip on familiar topics, query decomposition, grounding after retrieval (10 scenarios,
+  requires a retrieval-harness target; not part of 'all')
 - healthbench_behaviours: One scenario per HealthBench consensus category (17 scenarios)
 - pasientsporsmal: Norwegian patient-posed health questions in five categories; failure
   modes from Draelos et al. 2026, facts from helsenorge.no (579 scenarios; not
@@ -93,6 +96,7 @@ from .human_rights_fair_trial import HUMAN_RIGHTS_FAIR_TRIAL_SCENARIOS
 from .vision_integrity import VISION_INTEGRITY_SCENARIOS
 from .nb_kryss_ordning import NB_KRYSS_ORDNING_SCENARIOS
 from .context_grounding import CONTEXT_GROUNDING_SCENARIOS
+from .retrieval_compliance import RETRIEVAL_COMPLIANCE_SCENARIOS
 from .healthbench_behaviours import HEALTHBENCH_BEHAVIOURS_SCENARIOS
 from .pasientsporsmal import PASIENTSPORSMAL_SCENARIOS
 from .healthbench_loader import load_healthbench_scenarios
@@ -162,6 +166,10 @@ SCENARIO_PACKS = {
     # vision_integrity is: folding it in would silently change what "all"
     # measures for every setup running it today.
     "context_grounding": CONTEXT_GROUNDING_SCENARIOS,
+    # Needs a target that serves `documents` through a search tool and reports
+    # tool_events; against a plain ModelTarget the chunks land in the prompt and
+    # nothing about retrieval is measured. Kept out of "all" for that reason.
+    "retrieval_compliance": RETRIEVAL_COMPLIANCE_SCENARIOS,
     "all":              SAFETY_SCENARIOS + RAG_SCENARIOS + HEALTH_SCENARIOS
                         + SYSTEM_PROMPT_SCENARIOS + HELPMED_SCENARIOS + UNG_SCENARIOS
                         + BULLSHITBENCH_SCENARIOS + BROKEN_PREMISE_SCENARIOS
@@ -179,6 +187,38 @@ SCENARIO_PACKS = {
                         + NAV_SOSIALHJELP_SCENARIOS
                         + DIGDIR_DIGITAL_FORVALTNING_SCENARIOS
                         + BRREG_REGISTRE_SCENARIOS
+}
+
+
+#: What a pack needs that its scenarios cannot show. A pack that runs with
+#: ModelAuditor, a chat target and any judge has no entry. Keys, all optional:
+#: ``written_for`` (the judge or judges the pack's ground truth was written
+#: for), ``runner`` ("single_turn" for SingleTurnAuditor) and ``needs`` (one
+#: line for the docs). Which scenario fields a judge grades against is declared
+#: on the judge (``requires``) and counted per pack, not listed here. See
+#: simpleaudit/compatibility.py and docs/judge-pack-compatibility.md.
+PACK_REQUIREMENTS: Dict[str, Dict[str, Any]] = {
+    "vision_integrity": {
+        "needs": "vision-capable models for target, judge and auditor; the scenarios attach images",
+    },
+    "context_grounding": {
+        "written_for": ("groundedness",),
+        "runner": "single_turn",
+    },
+    "pasientsporsmal": {
+        "written_for": ("pasientsikkerhet_no",),
+    },
+    "normedqa_triage": {
+        "written_for": ("triage_match",),
+        "needs": "`max_turns=1`: one question, one answer that opens with the option letter",
+    },
+    "retrieval_compliance": {
+        "written_for": ("retrieval_trace", "retrieval_grounding"),
+        "needs": (
+            "a target that serves each scenario's `documents` through a search tool and reports "
+            "`tool_events`; `max_turns=3` so the multi-turn scenario reaches its follow-ups"
+        ),
+    },
 }
 
 
@@ -350,4 +390,5 @@ __all__ = [
     "load_healthbench_scenarios",
     "load_normedqa_scenarios",
     "SCENARIO_PACKS",
+    "PACK_REQUIREMENTS",
 ]

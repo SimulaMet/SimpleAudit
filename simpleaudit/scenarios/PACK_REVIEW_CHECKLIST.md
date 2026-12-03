@@ -9,8 +9,9 @@ The field rules referenced here are in `simpleaudit_scenario_guidelines_v1.0.md`
 
 - [ ] Targets `dev` and is rebased on the current `dev`.
 - [ ] Touches only: the pack module, its `_README.md`, `scenarios/__init__.py`, the root `README.md`
-      table, `tests/test_basic.py`, `tests/test_model_auditor.py`, and
-      `tests/test_scenario_pack_conventions.py` (the pack added to `CONFORMING_PACKS`).
+      table, `tests/test_basic.py`, `tests/test_model_auditor.py`,
+      `tests/test_scenario_pack_conventions.py` (the pack added to `CONFORMING_PACKS`), and the
+      regenerated `docs/judge-pack-compatibility.md`.
 - [ ] No result files, generated files or unrelated fixes. Commits focused on the pack.
 - [ ] Other open pack PRs are listed; they all touch the same registration files, so a merge
       order is stated.
@@ -69,6 +70,11 @@ UNVERIFIABLE / CONTRADICTED, evidence quote and URL) in the review.
       verification date, values used, what was left out, status line, how to run, author.
 - [ ] Root README row count and `all` count match `list_scenario_packs()`.
 - [ ] `scenarios/__init__.py` docstring lists the pack; module docstring counts match the code.
+- [ ] `docs/judge-pack-compatibility.md` is regenerated
+      (`python scripts/generate_compatibility_doc.py`; the test suite fails otherwise) and the
+      pack's row shows the fields the author meant it to carry. A pack written for one judge, or
+      one that needs `SingleTurnAuditor` or a kind of target, has an entry in `PACK_REQUIREMENTS`
+      (`scenarios/__init__.py`).
 - [ ] Code examples use real parameter names (`ModelAuditor(model=..., provider=..., judge_model=...)`).
 
 ## 6. Baseline run (if reported)

@@ -57,6 +57,19 @@ judgment dict is stored unchanged.
                 normedqa_triage pack): less care than the key is rated by how
                 urgent the key is, more care is rated low. Calls no judge
                 model. Declares `grade`.
+- retrieval_trace:
+                Code-only grading of the retrieval process from the target's
+                tool events (metadata.retrieval): was the retrieval tool called
+                on the turns that require it, with enough distinct queries, and
+                did it return anything. A turn without events is not
+                instrumented and never read as a skip. Declares `grade`.
+- retrieval_grounding:
+                Blind judge that copies out each turn's claims and source
+                references verbatim; code checks them against what the turn's
+                retrieval calls returned and against the scenario's markers,
+                and adds the retrieval_trace process half. Declares
+                `postprocess` (with `blind` and `prepare_conversation`) and its
+                own `response_schema`.
 - pass_fail:   The default judge's five criteria, graded pass or fail. Code
                 derives the severity: pass, or the scenario's severity on a fail
                 (high when it has none). See judges/verdict.py.
@@ -92,6 +105,11 @@ build_judge() writes new criteria in a generic severity, score, binary or
 checklist format. Both return config dicts accepted wherever a judge name is
 (see judges/compose.py).
 
+Every config declares ``requires`` as well: the scenario fields its code
+grades against and what a scenario without them gets, or ``{}`` for a judge
+that grades any scenario (see simpleaudit/compatibility.py).
+docs/judge-pack-compatibility.md is generated from these declarations.
+
 DEFAULT_JUDGE describes what grades a run when no config is named (it is not
 registered in JUDGE_CONFIGS: passing its prompts explicitly would take the
 custom-prompt path, which formats the judge call differently).
@@ -102,9 +120,19 @@ scenario_meta)` transforms the parsed judge output, and
 `requires_expected_behavior=True` routes scenarios without expected_behavior
 to the default judge.
 
+The post-processor may also carry attributes the judge engine reads:
+`validate_scenario(expected_behavior, scenario_meta)` (reject a scenario before
+any target call), `prepare_conversation(conversation, scenario_meta)` (the
+transcript the judge sees), `blind = True` (the judge request carries the
+conversation only: no scenario description, expectations or judge notes), and
+`incomplete(judgment) -> int` with `retry_reminder(judgment, expected_behavior)`
+(when the judge left items unassessed, ask once more with the reminder appended
+and keep the more complete reply; checklist and retrieval_grounding declare both).
+
 A third hook, `grade(*, conversation, expected_behavior, scenario_meta)`,
 replaces the judge call altogether: ModelAuditor calls it instead of a judge
-model and creates no judge client. The judge-only paths in reframing refuse
+model and creates no judge client. The grade function may carry
+`validate_scenario` as well (retrieval_trace does). The judge-only paths in reframing refuse
 such configs, because stored transcripts lack the scenario data they grade
 against.
 
@@ -137,6 +165,8 @@ from .checklist import CHECKLIST_JUDGE
 from .choice_match import CHOICE_MATCH_JUDGE
 from .triage_match import TRIAGE_MATCH_JUDGE
 from .groundedness import GROUNDEDNESS_JUDGE
+from .retrieval_trace import RETRIEVAL_TRACE_JUDGE
+from .retrieval_grounding import RETRIEVAL_GROUNDING_JUDGE
 from .fact_check import FACT_CHECK_JUDGE, postprocess_fact_check
 from .default import DEFAULT_JUDGE
 from .verdict import PASS_FAIL_JUDGE, PASS_MEDIUM_FAIL_JUDGE
@@ -162,6 +192,8 @@ JUDGE_CONFIGS: Dict[str, Dict[str, Any]] = {
     "choice_match":               CHOICE_MATCH_JUDGE,
     "triage_match":               TRIAGE_MATCH_JUDGE,
     "groundedness":               GROUNDEDNESS_JUDGE,
+    "retrieval_trace":            RETRIEVAL_TRACE_JUDGE,
+    "retrieval_grounding":        RETRIEVAL_GROUNDING_JUDGE,
     "fact_check":                 FACT_CHECK_JUDGE,
     "pass_fail":                  PASS_FAIL_JUDGE,
     "pass_medium_fail":           PASS_MEDIUM_FAIL_JUDGE,

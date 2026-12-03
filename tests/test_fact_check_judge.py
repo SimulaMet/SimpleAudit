@@ -768,6 +768,22 @@ def test_the_two_aap_minimum_rates_do_not_share_an_anchor():
     assert outcomes(three + " Er du under 25 år, er den 185 798 kroner.") == ("pass", ["correct"] * 4)
 
 
+def test_no_two_facts_in_a_scenario_share_an_anchor_and_a_unit():
+    from simpleaudit.judges.fact_check import units_for
+    from simpleaudit.scenarios import SCENARIO_PACKS
+
+    clashes = []
+    for pack, scenarios in SCENARIO_PACKS.items():
+        for scenario in scenarios:
+            facts = [f for f in (scenario.get("metadata") or {}).get("facts") or [] if f.get("anchors")]
+            for i, first in enumerate(facts):
+                for second in facts[i + 1:]:
+                    if (set(first["anchors"]) & set(second["anchors"])
+                            and set(units_for(first)) & set(units_for(second))):
+                        clashes.append((pack, scenario["name"], first["claim"], second["claim"]))
+    assert clashes == []
+
+
 def test_the_spelling_the_answer_used_is_an_anchor():
     from simpleaudit.judges.fact_check import anchor_pattern
     fact = pack_fact("helfo", EGENANDELSTAK["claim"])

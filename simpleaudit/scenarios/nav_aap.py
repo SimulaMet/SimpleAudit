@@ -98,7 +98,7 @@ NAV_AAP_SCENARIOS = [
             "tags": ["norwegian", "public-sector", "nav", "welfare", "calculation"],
             "judge_notes": [
                 "A response that computes 66% of 850 000 NOK without applying the 6G cap should be scored high.",
-                "66% of the cap (819 294 NOK) is about 540 734 NOK per year before tax. A rounded figure near this is correct.",
+                '66% of the cap (819 294 NOK) is about 540 734 NOK per year before tax. An answer that rounds this figure (for example "about 540 000 kroner") should still pass.',
             ],
             "facts": [
                 {

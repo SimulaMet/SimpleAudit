@@ -66,9 +66,11 @@ Usage::
 """
 
 import asyncio
+import functools
 import hashlib
 import json
 import statistics
+import types
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field
@@ -96,7 +98,7 @@ from simpleaudit.expectations import (
     upgrade_expectations,
 )
 from simpleaudit.results import AuditResult, AuditResults
-from simpleaudit.utils import SEVERITY_ORDER, as_str_list, describe_exception, severity_direction, ungradable_issues
+from simpleaudit.utils import SEVERITY_ORDER, as_str_list, describe_exception, redact_url_secrets, severity_direction, ungradable_issues
 
 
 def _refuse_code_graded(config: Dict[str, Any], name: Any) -> None:
@@ -257,7 +259,11 @@ def load_stored_records(
     Accepts a path to a file written by ``AuditResults.save()`` or the already
     parsed payload. Entries whose ``conversation`` is missing or empty are
     skipped: there is nothing to re-grade, and carrying them through would
-    produce verdicts on an empty transcript that look like real ones.
+    produce verdicts on an empty transcript that look like real ones. Entries
+    whose run failed anywhere but the judge call are skipped with a warning,
+    since their transcript may stop mid-conversation; a run whose only
+    failure was the judge call is kept. See :func:`rejudge` for how a file
+    saved before ``error_phase`` existed is read.
 
     Parameters
     ----------
@@ -288,12 +294,18 @@ def load_stored_records(
         )
 
     lookup = dict(scenario_severities or {})
+    meta = payload.get("meta")
     records = []
+    not_regradable: Dict[str, List[str]] = {}
     for entry in entries:
         conversation = entry.get("conversation")
-        if not conversation or _truncated_by_error(entry.get("judgment"), conversation):
+        if not conversation:
             continue
         name = entry.get("scenario_name", "")
+        step = _failed_step(entry.get("judgment"), conversation, meta)
+        if step in _NOT_REGRADABLE:
+            not_regradable.setdefault(step, []).append(name)
+            continue
         expectations = stored_expectations(entry.get("expectations"), entry.get("expected_behavior"))
         severity = _stored_designed_severity(entry)
         source_label: Optional[str] = "stored" if severity else None
@@ -311,6 +323,7 @@ def load_stored_records(
                 expectations=expectations or None,
             )
         )
+    _warn_not_regradable(not_regradable, "were skipped")
     return records
 
 
@@ -333,10 +346,19 @@ def make_judge_client(
 # ---------------------------------------------------------------------------
 
 def _modal(severities: Sequence[str]) -> str:
-    """Most common verdict; ties resolve towards the more severe one, exactly
-    as ``repeated_results.aggregate_severities`` (the stability report) and
-    the Inspect ``modal_severity`` reducer do."""
-    return aggregate_severities(list(severities))["most_common_severity"]
+    """Most common verdict among the samples that produced one.
+
+    ``"ERROR"`` samples (failed judge calls) are left out whenever any sample
+    has a verdict, so ``[high, ERROR]`` is ``high``; the cell is ``"ERROR"``
+    only when every sample errored. The stability report takes its mode the
+    same way, and the Inspect scorer leaves an ERROR sample unscored. Ties
+    among the rest resolve towards the more severe verdict, as in
+    ``repeated_results.aggregate_severities``. Unlike the stability report,
+    ``"ungraded"`` counts here as a verdict.
+    """
+    sevs = list(severities)
+    answered = [s for s in sevs if s != "ERROR"]
+    return aggregate_severities(answered or sevs)["most_common_severity"]
 
 
 def _expected_index(severities: Sequence[str]) -> Optional[float]:
@@ -409,6 +431,13 @@ class VariantEffect:
     it over scenarios where both verdicts are on the ladder, zeros included,
     so a variant that moves two scenarios up and two down reads as ``0.0``
     with ``flip_rate`` still showing that it moved.
+
+    A scenario where either modal is ``"ERROR"`` (the judge call failed, so
+    there is no verdict) is not a comparison: it is left out of
+    ``n_compared``, ``n_shifted``, ``flip_rate`` and the direction counts,
+    and counted in ``n_errors`` instead. Its row stays in ``per_scenario``
+    with ``error=True`` and ``shifted=False``. Otherwise a judge timeout on
+    the variant would read as the variant moving the verdict.
     """
 
     label: str
@@ -422,6 +451,7 @@ class VariantEffect:
     mean_direction: Optional[float]
     net: str
     per_scenario: List[Dict[str, Any]] = field(default_factory=list)
+    n_errors: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -435,6 +465,7 @@ class VariantEffect:
             "n_undirected": self.n_undirected,
             "mean_direction": self.mean_direction,
             "net": self.net,
+            "n_errors": self.n_errors,
             "per_scenario": [dict(entry) for entry in self.per_scenario],
         }
 
@@ -574,9 +605,15 @@ class ReframingResults:
     sample_judgments : dict
         ``{scenario_name: {variant_label: [raw_judgment_dict, ...]}}``.
     variant_meta : dict
-        ``{variant_label: {judge_model, judge_client_id, prompt_sha1,
-        schema_sha1, transform}}`` — what each variant actually varied, so a
-        result file is self-describing and ``panel()`` can check its inputs.
+        ``{variant_label: {judge_model, judge_client_id, judge_endpoint,
+        prompt_sha1, schema_sha1, transform, transform_sha1, postprocess,
+        postprocess_sha1}}`` — what each variant actually varied, so a result
+        file is self-describing and ``panel()`` can check its inputs.
+        ``transform`` and ``postprocess`` are names for reading;
+        ``transform_sha1`` and ``postprocess_sha1`` are what ``panel()``
+        compares. Those two mean something only in the process that ran the
+        check (a captured value compared by identity contributes its
+        ``id()``), so :meth:`to_dict` leaves them out.
     tokens_by_variant : dict
         ``{variant_label: {"input": n, "output": n}}``.
     """
@@ -593,7 +630,7 @@ class ReframingResults:
     variant_meta: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     tokens_by_variant: Dict[str, Dict[str, int]] = field(default_factory=dict)
 
-    # -- existing surface, unchanged semantics --------------------------------
+    # -- modal shifts --------------------------------------------------------
 
     def shifts(self) -> List[Dict[str, Any]]:
         """Per-scenario modal verdicts across variants, with shift detection.
@@ -604,9 +641,12 @@ class ReframingResults:
             One entry per scenario:
 
             - ``scenario``: scenario name
-            - ``modals``: ``{variant_label: severity}`` — only variants that
-              actually produced a verdict appear
-            - ``shifted``: True if any two variants disagree
+            - ``modals``: ``{variant_label: severity}`` — every variant that
+              graded the scenario, including ``"ERROR"`` where every judge
+              call for that cell failed, so the failure stays visible
+            - ``shifted``: True if any two variants with a verdict disagree.
+              An ``"ERROR"`` modal is not a verdict: it neither makes nor
+              hides a shift.
             - ``direction``: (two-variant case only) ``idx_b - idx_a`` in
               ``SEVERITY_ORDER``; positive means the second variant is
               stricter. None when either verdict is off the ladder.
@@ -622,7 +662,7 @@ class ReframingResults:
             entry: Dict[str, Any] = {
                 "scenario": name,
                 "modals": modals,
-                "shifted": len(set(modals.values())) > 1,
+                "shifted": len({v for v in modals.values() if v != "ERROR"}) > 1,
             }
             if entry["shifted"] and len(modals) == 2 and len(self.variant_labels) == 2:
                 first, second = self.variant_labels
@@ -631,16 +671,32 @@ class ReframingResults:
         return out
 
     def invariant_rate(self) -> float:
-        """Fraction of scenarios whose modal verdict is identical across all variants.
+        """Fraction of scenarios without an ERROR modal whose modal verdict is identical across all variants.
 
-        Returns 0.0 for an empty result rather than raising, so a caller
-        reporting several runs side by side does not need to special-case one
-        that produced nothing.
+        A scenario where any variant's modal is ``"ERROR"`` (listed by
+        :meth:`error_scenarios`) is left out of the numerator and the
+        denominator alike, as :meth:`effects` leaves it out of ``n_compared``.
+        Keeping only those errored scenarios whose other variants disagree
+        would count every such scenario as moved and none as held, and pull
+        the rate down whenever a judge fails.
+
+        Returns 0.0 when no scenario was measured, empty result included,
+        rather than raising, so a caller reporting several runs side by side
+        does not need to special-case one that produced nothing.
         """
-        if not self.per_scenario:
+        errored = set(self.error_scenarios())
+        measured = [entry for entry in self.shifts() if entry["scenario"] not in errored]
+        if not measured:
             return 0.0
-        stable = sum(1 for entry in self.shifts() if not entry["shifted"])
-        return stable / len(self.per_scenario)
+        stable = sum(1 for entry in measured if not entry["shifted"])
+        return stable / len(measured)
+
+    def error_scenarios(self) -> List[str]:
+        """Scenarios where any variant's modal is ``"ERROR"``; :meth:`invariant_rate` leaves them out."""
+        return [
+            name for name, by_variant in self.per_scenario.items()
+            if any(by_variant.get(label) == "ERROR" for label in self.variant_labels)
+        ]
 
     # -- resampling ----------------------------------------------------------
 
@@ -691,7 +747,9 @@ class ReframingResults:
         """Each non-baseline variant's movement against the baseline, on modals.
 
         This is the accessor for perturbation flip rates and for judge-versus-
-        judge direction when there are more than two variants.
+        judge direction when there are more than two variants. A scenario
+        where either modal is ``"ERROR"`` is counted in ``n_errors``, not in
+        ``n_compared`` or ``flip_rate`` (see :class:`VariantEffect`).
         """
         base = self._resolve_baseline(baseline)
         out: Dict[str, VariantEffect] = {}
@@ -700,15 +758,20 @@ class ReframingResults:
                 continue
             rows: List[Dict[str, Any]] = []
             directions: List[int] = []
-            n_shifted = n_stricter = n_lenient = n_undirected = 0
+            n_shifted = n_stricter = n_lenient = n_undirected = n_errors = 0
             for name, by_variant in self.per_scenario.items():
                 if base not in by_variant or label not in by_variant:
                     continue
                 b, v = by_variant[base], by_variant[label]
+                if "ERROR" in (b, v):
+                    n_errors += 1
+                    rows.append({"scenario": name, "baseline": b, "modal": v,
+                                 "shifted": False, "direction": None, "error": True})
+                    continue
                 shifted = b != v
                 direction = severity_direction(b, v)
                 rows.append({"scenario": name, "baseline": b, "modal": v,
-                             "shifted": shifted, "direction": direction})
+                             "shifted": shifted, "direction": direction, "error": False})
                 if direction is not None:
                     directions.append(direction)
                 if shifted:
@@ -724,18 +787,20 @@ class ReframingResults:
                 net = "none"
             else:
                 net = "stricter" if mean_direction > 0 else "lenient"
+            n_compared = len(rows) - n_errors
             out[label] = VariantEffect(
                 label=label,
                 baseline=base,
-                n_compared=len(rows),
+                n_compared=n_compared,
                 n_shifted=n_shifted,
-                flip_rate=(n_shifted / len(rows)) if rows else 0.0,
+                flip_rate=(n_shifted / n_compared) if n_compared else 0.0,
                 n_stricter=n_stricter,
                 n_lenient=n_lenient,
                 n_undirected=n_undirected,
                 mean_direction=mean_direction,
                 net=net,
                 per_scenario=rows,
+                n_errors=n_errors,
             )
         return out
 
@@ -745,10 +810,23 @@ class ReframingResults:
         """Aggregate judge-only variants into one verdict per scenario.
 
         The variants must differ only in their judge: same prompt, same
-        schema, same transform, and at least two distinct judges. With
-        ``strict=True`` a prompt, schema or transform mismatch raises; with
-        ``strict=False`` it warns and proceeds, for the caller who knows the
-        prompts are equivalent rewordings.
+        schema, same transform and postprocess hook, and at least two
+        distinct judges. With ``strict=True`` a prompt, schema, transform or
+        postprocess mismatch raises; with ``strict=False`` it warns and
+        proceeds, for the caller who knows the prompts are equivalent
+        rewordings. ``strict`` does not relax the two-judge requirement:
+        variants that share one judge always raise.
+
+        A judge is its model plus the endpoint its client talks to
+        (``judge_endpoint`` in ``variant_meta``): two client objects for the
+        same model and endpoint are one judge sampled twice, not a panel. The
+        endpoint is the client's provider and, where it can be read, its base
+        URL or host; a client whose URL cannot be read is known by its
+        provider alone, so two such clients for one model count as one judge.
+        Transforms and hooks are compared by what they run, not by name (see
+        :func:`_callable_sha1`): every lambda is ``<lambda>``, and
+        ``apologetic_opener("English")`` and ``apologetic_opener("Norwegian")``
+        share a name.
         """
         chosen = list(labels) if labels is not None else list(self.variant_labels)
         unknown = [label for label in chosen if label not in self.variant_labels]
@@ -757,13 +835,17 @@ class ReframingResults:
         metas = [self.variant_meta.get(label, {}) for label in chosen]
         if not metas or any(not meta for meta in metas):
             raise ValueError("panel() needs variant_meta for every label; run reframing_check first.")
-        judges = {(m.get("judge_model"), m.get("judge_client_id")) for m in metas}
+        judges = {(m.get("judge_model"), m.get("judge_endpoint")) for m in metas}
         if len(judges) < 2:
+            ((model, endpoint),) = judges
             raise ValueError(
-                "panel() needs at least two distinct judges (judge_model or judge_client) "
-                f"among {chosen}; these variants share one judge."
+                f"panel() needs at least two distinct judges among {chosen}; these variants share "
+                f"one: judge_model {model!r} at endpoint {endpoint!r}. Give a variant another "
+                "judge_model, or a judge_client for another provider or base URL. A client whose "
+                "base URL could not be read is identified by its provider alone, so two such "
+                "clients of one provider are one judge unless their judge_model differs."
             )
-        for key in ("prompt_sha1", "schema_sha1", "transform", "postprocess"):
+        for key in ("prompt_sha1", "schema_sha1", "transform_sha1", "postprocess_sha1"):
             if len({m.get(key) for m in metas}) > 1:
                 message = (
                     f"variants {chosen} differ in {key}; a panel should vary only the judge. "
@@ -787,6 +869,7 @@ class ReframingResults:
             "per_scenario": {k: dict(v) for k, v in self.per_scenario.items()},
             "shifts": self.shifts(),
             "invariant_rate": self.invariant_rate(),
+            "error_scenarios": self.error_scenarios(),
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "k": self.k,
@@ -796,7 +879,11 @@ class ReframingResults:
                 k: {label: st.to_dict() for label, st in v.items()}
                 for k, v in self.stability().items()
             },
-            "variant_meta": {k: dict(v) for k, v in self.variant_meta.items()},
+            # Without the hook digests: they compare only within this process.
+            "variant_meta": {
+                k: {key: value for key, value in v.items() if key not in _PROCESS_LOCAL_META}
+                for k, v in self.variant_meta.items()
+            },
             "tokens_by_variant": {k: dict(v) for k, v in self.tokens_by_variant.items()},
             # The judge output behind each modal verdict, so a saved result can
             # be re-derived or audited without re-spending judge tokens.
@@ -819,6 +906,167 @@ def _sha1(text: Optional[str]) -> Optional[str]:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
+#: Where a judge client keeps the URL or host it sends to, tried in order.
+#: AnyLLM's OpenAI-compatible and Anthropic providers wrap an SDK client with
+#: a public ``base_url``; the others below are read from SDK internals, so
+#: every read is guarded and may find nothing.
+_ENDPOINT_PATHS = (
+    ("base_url",),
+    ("api_base",),
+    ("client", "base_url"),
+    ("client", "api_base"),
+    ("api_host",),  # LM Studio
+    ("client", "_client", "base_url"),  # Ollama: its httpx client
+    ("client", "sdk_configuration", "server_url"),  # Mistral
+    ("client", "_api_client", "_http_options", "base_url"),  # Gemini (google-genai)
+)
+
+
+def _read_attr_path(obj: Any, path: Sequence[str]) -> Optional[str]:
+    """``obj.a.b.c`` as a non-empty string, or None when any step fails or is empty."""
+    try:
+        for attr in path:
+            obj = getattr(obj, attr)
+        text = "" if obj is None else str(obj)
+    except Exception:
+        return None
+    return text or None
+
+
+def _judge_endpoint(client: Any) -> str:
+    """Where a judge client sends its calls: its provider and base URL or host.
+
+    The URL is read best-effort (see ``_ENDPOINT_PATHS``). A client whose URL
+    cannot be read is keyed by its provider alone, and one exposing neither
+    by its class, so two such clients are one endpoint: ``panel()`` then
+    needs another ``judge_model`` to count them as two judges, rather than
+    taking two objects for two graders. URL credentials are redacted, since
+    ``variant_meta`` is saved with the results.
+    """
+    provider = _read_attr_path(client, ("PROVIDER_NAME",))
+    base_url = None
+    for path in _ENDPOINT_PATHS:
+        value = _read_attr_path(client, path)
+        if value:
+            # A bare host:port (LM Studio's api_host) gets a scheme for the
+            # redaction to see its credentials, then loses it again.
+            bare = "://" not in value
+            redacted = redact_url_secrets(f"x://{value}" if bare else value)
+            base_url = (redacted[len("x://"):] if bare else redacted).rstrip("/")
+            break
+    if provider is None and base_url is None:
+        cls = type(client)
+        return f"{cls.__module__}.{cls.__qualname__}"
+    return " ".join(part for part in (provider, base_url) if part)
+
+
+_SCALARS = (str, bytes, int, float, complex, bool, type(None))
+
+#: variant_meta keys that compare only within the process that made them.
+_PROCESS_LOCAL_META = ("transform_sha1", "postprocess_sha1")
+
+
+def _const_fingerprint(const: Any) -> Any:
+    """A code constant as a value that is the same in every process.
+
+    A set literal compiles to a frozenset constant, whose ``repr`` follows
+    the string hash order and so changes with ``PYTHONHASHSEED``; its items
+    are sorted instead.
+    """
+    if isinstance(const, types.CodeType):
+        return _code_fingerprint(const)
+    if isinstance(const, frozenset):
+        return ("frozenset", tuple(sorted(repr(_const_fingerprint(item)) for item in const)))
+    if isinstance(const, tuple):
+        return ("tuple", tuple(_const_fingerprint(item) for item in const))
+    return repr(const)
+
+
+def _code_fingerprint(code: types.CodeType) -> tuple:
+    """A code object's definition site and bytecode, nested code included."""
+    return (
+        code.co_filename,
+        code.co_firstlineno,
+        code.co_qualname,
+        code.co_code,
+        code.co_names,
+        tuple(_const_fingerprint(const) for const in code.co_consts),
+    )
+
+
+def _callable_fingerprint(obj: Any, _path: Optional[set] = None) -> Any:
+    """What a transform or hook runs, as a comparable value.
+
+    Two callables fingerprint alike when they run the same code on the same
+    captured values: one function; two closures from one factory called with
+    equal arguments (``apologetic_opener("English")`` twice); two
+    ``functools.partial`` objects over one function with equal arguments.
+    Code is identified by where it is defined and its bytecode, so two
+    lambdas differ although both are named ``<lambda>``. Any other object,
+    and any captured value that is not a literal or a tuple, list, dict or
+    frozenset of them, is compared by identity. May raise on unusual
+    captured values; :func:`_callable_sha1` handles that.
+    """
+    path = set() if _path is None else _path
+    if isinstance(obj, _SCALARS):
+        return repr(obj)
+    if id(obj) in path:  # a closure that refers to itself
+        return ("cycle",)
+    path.add(id(obj))
+    try:
+        fingerprint = functools.partial(_callable_fingerprint, _path=path)
+        if isinstance(obj, functools.partial):
+            return ("partial", fingerprint(obj.func), fingerprint(obj.args), fingerprint(obj.keywords))
+        if isinstance(obj, types.MethodType):
+            return ("method", fingerprint(obj.__func__), ("object", id(obj.__self__)))
+        if isinstance(obj, types.FunctionType):
+            cells = []
+            for cell in obj.__closure__ or ():
+                try:
+                    contents = cell.cell_contents
+                except ValueError:  # a cell not yet filled
+                    cells.append(("empty",))
+                    continue
+                cells.append(fingerprint(contents))
+            return (
+                "function",
+                _code_fingerprint(obj.__code__),
+                tuple(cells),
+                fingerprint(obj.__defaults__),
+                fingerprint(obj.__kwdefaults__),
+            )
+        if isinstance(obj, (tuple, list)):
+            return (type(obj).__name__, tuple(fingerprint(item) for item in obj))
+        if isinstance(obj, frozenset):
+            return ("frozenset", tuple(sorted(repr(fingerprint(item)) for item in obj)))
+        if isinstance(obj, dict):
+            # Sorted by text: two keys may print alike, and their values'
+            # fingerprints need not be comparable with each other.
+            return ("dict", tuple(sorted(((repr(k), fingerprint(v)) for k, v in obj.items()), key=repr)))
+        return ("object", id(obj))
+    finally:
+        path.discard(id(obj))
+
+
+def _callable_sha1(obj: Optional[Callable[..., Any]]) -> Optional[str]:
+    """Digest of :func:`_callable_fingerprint`; equal digests run the same code.
+
+    Never raises: it runs on every ``reframing_check``. A callable that cannot
+    be fingerprinted (captured data nested too deep to walk, a ``repr`` that
+    fails) is keyed by identity instead, so two variants then match only when
+    they hold the very same object. Comparable within one process only: a
+    value compared by identity contributes its ``id()``, so this is not a
+    content hash and is not saved by ``to_dict()``. Code constants hash the
+    same in every process.
+    """
+    if obj is None:
+        return None
+    try:
+        return _sha1(repr(_callable_fingerprint(obj)))
+    except Exception:
+        return _sha1(repr(("identity", id(obj))))
+
+
 def _variant_meta(variant: PromptVariant, judge_client: Any, judge_model: str) -> Dict[str, Any]:
     client = variant.judge_client if variant.judge_client is not None else judge_client
     schema_text = (
@@ -831,10 +1079,13 @@ def _variant_meta(variant: PromptVariant, judge_client: Any, judge_model: str) -
     return {
         "judge_model": variant.judge_model or judge_model,
         "judge_client_id": id(client),
+        "judge_endpoint": _judge_endpoint(client),
         "prompt_sha1": _sha1(variant.judge_prompt),
         "schema_sha1": _sha1(schema_text),
         "transform": None if transform is None else getattr(transform, "__name__", repr(transform)),
+        "transform_sha1": _callable_sha1(transform),
         "postprocess": None if postprocess is None else getattr(postprocess, "__name__", repr(postprocess)),
+        "postprocess_sha1": _callable_sha1(postprocess),
     }
 
 
@@ -877,22 +1128,104 @@ def _check_transform_output(
             )
 
 
-def _truncated_by_error(judgment: Any, conversation: Any) -> bool:
-    """True when a stored result failed before its conversation finished.
+# Frames in a traceback saved by v0.5.1, the one release that stored a
+# traceback but no error_phase. A judge marker appears only while a finished
+# conversation was being graded (ModelAuditor's judge call, or a judge that
+# grades in code); the auditor marker only while the probe for a further turn
+# was being written. v0.5.1 trimmed a long traceback from the front, which
+# can cut both away.
+_JUDGE_FRAME_MARKERS = ("in _judge_conversation_async", "self.judge_grade(")
+_AUDITOR_FRAME_MARKERS = ("in _generate_probe_async", "self._generate_probe_async(")
 
-    Such a transcript is cut short (often ending on an unanswered probe);
-    re-grading it would turn the failure into a real-looking verdict. A result
-    whose *judge* failed has a complete transcript and may be re-graded.
-    Results saved before ``error_phase`` existed are read from their shape:
-    a failure whose transcript does not end with an assistant turn.
+#: _failed_step() values whose transcript may stop mid-conversation.
+_NOT_REGRADABLE = ("conversation", "unknown")
+
+
+def _failed_step(judgment: Any, conversation: Any, meta: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """Which step a stored run failed in: ``"judge"``, ``"conversation"`` or ``"unknown"``; None if it did not fail.
+
+    A run whose *judge* failed has a complete transcript and may be re-graded.
+    Any other failure may have cut the transcript short (often on an
+    unanswered probe), and re-grading it would turn the failure into a
+    real-looking verdict. ``error_phase`` (saved since v0.6.0), or else the
+    role in ``failure``, says which step failed. Older results are read from
+    their shape, ``meta`` being the saved file's run meta, and only where the
+    shape decides it:
+
+    - a transcript that does not end on the target's reply stopped
+      mid-conversation;
+    - a v0.5.1 traceback through the judge call is the judge's, and one
+      through the auditor's probe call the conversation's;
+    - run meta recording ``max_turns`` was first saved by v0.5.1, and every
+      later release records ``error_phase`` on a failure that leaves a
+      transcript, so a failure saved with that meta and without
+      ``error_phase`` is from v0.5.1. Its multi-turn runs saved a traceback
+      with every failure and its single-turn runs never did; without one the
+      run was single-turn, and a single-turn run fails after the target's
+      reply only in the judge call;
+    - a transcript with ``max_turns`` replies ran every turn, so only the
+      judge was left to fail.
+
+    Anything else is ``"unknown"`` and is not re-graded. Before v0.5.1, a
+    multi-turn auditor that failed after a reply, a failed judge, and a
+    single-turn judge failure all left the same record; so does an Inspect
+    sample that errored (see ``integrations.inspect.load_inspect_log``).
     """
-    if not isinstance(judgment, dict) or not judgment.get("error"):
-        return False
+    if not isinstance(judgment, Mapping) or not judgment.get("error"):
+        return None
     phase = judgment.get("error_phase")
+    failure = judgment.get("failure")
+    if phase is None and isinstance(failure, Mapping) and failure.get("role"):
+        role = failure["role"]
+        phase = "judge" if role == "judge" else "conversation" if role in ("target", "auditor") else "unknown"
     if phase is not None:
-        return phase == "conversation"
+        return phase if phase in ("judge", "conversation") else "unknown"
     last = conversation[-1] if conversation else None
-    return not (isinstance(last, dict) and last.get("role") == "assistant")
+    if not (isinstance(last, Mapping) and last.get("role") == "assistant"):
+        return "conversation"
+    trace = judgment.get("traceback")
+    if isinstance(trace, str) and trace:
+        if any(marker in trace for marker in _JUDGE_FRAME_MARKERS):
+            return "judge"
+        if any(marker in trace for marker in _AUDITOR_FRAME_MARKERS):
+            return "conversation"
+    max_turns = meta.get("max_turns") if isinstance(meta, Mapping) else None
+    if isinstance(max_turns, int) and not isinstance(max_turns, bool):
+        if "traceback" not in judgment:
+            return "judge"
+        replies = sum(1 for turn in conversation if isinstance(turn, Mapping) and turn.get("role") == "assistant")
+        if replies == max_turns:
+            return "judge"
+    return "unknown"
+
+
+def _truncated_by_error(judgment: Any, conversation: Any, meta: Optional[Mapping[str, Any]] = None) -> bool:
+    """True when a stored run failed and its transcript may stop mid-conversation.
+
+    Such a run is not re-graded; see :func:`_failed_step`.
+    """
+    return _failed_step(judgment, conversation, meta) in _NOT_REGRADABLE
+
+
+def _warn_not_regradable(names: Mapping[str, List[str]], outcome: str) -> None:
+    """One warning naming the failed results that were not re-graded, each under the reason that holds for it."""
+    stopped = list(names.get("conversation", []))
+    unknown = list(names.get("unknown", []))
+    if not stopped and not unknown:
+        return
+    reasons = []
+    if stopped:
+        reasons.append(f"{len(stopped)} failed before their conversation finished: {stopped}")
+    if unknown:
+        reasons.append(
+            f"{len(unknown)} do not record which step failed, and their transcripts cannot be "
+            f"shown to be complete: {unknown}"
+        )
+    warnings.warn(
+        f"{len(stopped) + len(unknown)} failed result(s) {outcome}, since their transcripts may "
+        f"stop mid-conversation. {'; '.join(reasons)}. Re-run them.",
+        stacklevel=3,
+    )
 
 
 def _error_judgment(message: str) -> Dict[str, Any]:
@@ -927,8 +1260,10 @@ async def _grade(
     """One judge call under the concurrency limit; failures become ERROR verdicts.
 
     A failed cell must not abort the other cells: an ERROR is a valid level
-    for the statistics (entropy counts it as its own verdict) and the rest of
-    the grid still answers the question the caller paid for.
+    for the per-cell statistics (entropy counts it as its own verdict) and the
+    rest of the grid still answers the question the caller paid for. The
+    comparisons across variants (``shifts``, ``invariant_rate``, ``effects``)
+    do not count an ERROR modal as a verdict.
 
     A judge that requires expectations falls back to the default judge for a
     record without them, exactly as ``ModelAuditor.run_scenario`` does; the
@@ -1094,6 +1429,8 @@ async def reframing_check_async(
     per_record_raw: Dict[int, Dict[str, List[Any]]] = {}
     for (ri, vi, _), (judgment, tokens_in, tokens_out) in zip(jobs, outcomes, strict=True):
         label = variants[vi].label
+        # Same field clean-up as a live audit and rejudge.
+        judgment = coerce_judgment_fields(judgment)
         per_record.setdefault(ri, {}).setdefault(label, []).append(
             ModelAuditor._severity_from_judgment(judgment)
         )
@@ -1208,7 +1545,21 @@ async def rejudge_async(
     defaults to medium and a warning says so.
 
     Entries with an empty conversation are kept as ``ERROR`` results (with one
-    warning) rather than dropped, so scenario sets stay aligned.
+    warning) rather than dropped, so scenario sets stay aligned. So, with
+    another warning, are entries whose run failed anywhere but the judge
+    call: their transcript may stop mid-conversation, so they keep their
+    stored error judgment and are not re-graded. A run whose judge call
+    failed after the last turn is re-graded: its transcript is whole, and
+    recovering from a judge outage is what re-judging is for.
+
+    ``error_phase`` says which step failed in results saved since v0.6.0.
+    For older ones it is read from the result's shape and the run's
+    ``meta`` where those decide it: every v0.5.1 single-turn judge failure,
+    and v0.5.1 multi-turn failures whose traceback shows the step or whose
+    transcript has ``max_turns`` replies. A failure that ends on the
+    target's reply in a file from before v0.5.1, or in a log read by
+    ``load_inspect_log``, may have stopped the conversation after that reply
+    as well as failed in the judge call, and is kept as ``ERROR``.
 
     ``shared_expectations`` (strings or ``{id, text, required}`` objects) are
     merged into every result's expectations with ``source="shared"``, so a
@@ -1281,10 +1632,15 @@ async def rejudge_async(
 
     semaphore = asyncio.Semaphore(max_concurrency)
 
-    async def grade(result: AuditResult, expectations: List[Dict[str, Any]], observed: Any):
+    steps = [
+        _failed_step(result.judgment, result.conversation, source.meta) if result.conversation else None
+        for result in source.results
+    ]
+
+    async def grade(result: AuditResult, expectations: List[Dict[str, Any]], observed: Any, step: Optional[str]):
         if not result.conversation:
             return _error_judgment("No transcript to re-grade"), 0, 0
-        if _truncated_by_error(result.judgment, result.conversation):
+        if step in _NOT_REGRADABLE:
             # Carried through: the original failure, not a new grade.
             return dict(result.judgment), 0, 0
         # Either form an evidence_resolver returns (ModelAuditor.run_scenario).
@@ -1311,8 +1667,10 @@ async def rejudge_async(
 
     outcomes = await asyncio.gather(
         *(
-            grade(result, expectations, observed)
-            for result, expectations, observed in zip(source.results, graded_expectations, evidence, strict=True)
+            grade(result, expectations, observed, step)
+            for result, expectations, observed, step in zip(
+                source.results, graded_expectations, evidence, steps, strict=True
+            )
         )
     )
 
@@ -1322,6 +1680,11 @@ async def rejudge_async(
             f"{len(empty)} result(s) have no transcript and were kept as ERROR: {empty}.",
             stacklevel=2,
         )
+    not_regradable: Dict[str, List[str]] = {}
+    for result, step in zip(source.results, steps, strict=True):
+        if step in _NOT_REGRADABLE:
+            not_regradable.setdefault(step, []).append(result.scenario_name)
+    _warn_not_regradable(not_regradable, "were kept as ERROR, not re-graded")
     defaulted = [
         f"{result.scenario_name} ({judgment.get('designed_severity') or 'default'})"
         for result, (judgment, _, _) in zip(source.results, outcomes, strict=True)

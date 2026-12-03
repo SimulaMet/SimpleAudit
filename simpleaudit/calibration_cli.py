@@ -306,9 +306,11 @@ def _subject(args: argparse.Namespace, results: AuditResults) -> tuple[str | Non
     regraded.meta[_GRADED_WITH] = graded_with
     # A call that failed (a wrong key, a provider down) says nothing about the
     # judge. Grades with such failures are not kept, so the next report tries
-    # again instead of reusing them. A result whose conversation failed in the
-    # run is carried through with that failure, not graded, so it is not one.
-    graded = [r for r in regraded.results if r.conversation and not _truncated_by_error(r.judgment, r.conversation)]
+    # again instead of reusing them. A result rejudge() did not re-grade (its
+    # run failed outside the judge call, or the saved result cannot show that
+    # it did not) is carried through with that failure, so it is not one.
+    graded = [r for r in regraded.results
+              if r.conversation and not _truncated_by_error(r.judgment, r.conversation, regraded.meta)]
     failed = [r for r in graded if isinstance(r.judgment, dict) and r.judgment.get("error_phase") == "judge"]
     if failed and len(failed) == len(graded):
         return None, f"every judge call failed; the first: {failed[0].issues_found[0] if failed[0].issues_found else 'no detail'}"

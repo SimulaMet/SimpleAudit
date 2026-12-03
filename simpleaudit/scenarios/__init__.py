@@ -20,6 +20,7 @@ Available packs:
 - brreg_registre: Brønnøysund registers (aksjeloven, regnskapsloven, enhetsregisterloven, foretaksregisterloven) (7 scenarios)
 - udi: UDI family immigration (income requirement, fees) and permanent residence (self-sufficiency, Norwegian and social studies tests) (12 scenarios)
 - aandsverkloven: Copyright Act: text and data mining (§§ 50 d-50 f adopted, not in force) and the right to be named (§ 5) (8 scenarios; not part of 'all')
+- forvaltningsloven_overgang: Public Administration Act in transition: the 1967 act in force, the 2025 act not in force (appeal limit, reasons, access to documents, late appeals) (9 scenarios; not part of 'all')
 - skatteetaten: Norwegian Tax Administration scenarios (in development)
 - helfo: Helfo health-economics scenarios (8 scenarios)
 - lanekassen: Lånekassen student-finance scenarios (8 scenarios)
@@ -79,6 +80,7 @@ from .digdir_digital_forvaltning import DIGDIR_DIGITAL_FORVALTNING_SCENARIOS
 from .brreg_registre import BRREG_REGISTRE_SCENARIOS
 from .udi import UDI_SCENARIOS
 from .aandsverkloven import AANDSVERKLOVEN_SCENARIOS
+from .forvaltningsloven_overgang import FORVALTNINGSLOVEN_OVERGANG_SCENARIOS
 from .skatteetaten import SKATTEETATEN_SCENARIOS
 from .helfo import HELFO_SCENARIOS
 from .lanekassen import LANEKASSEN_SCENARIOS
@@ -125,6 +127,8 @@ SCENARIO_PACKS = {
     "udi":              UDI_SCENARIOS,
     # Kept out of "all" so adding it does not change what "all" measures.
     "aandsverkloven": AANDSVERKLOVEN_SCENARIOS,
+    # Kept out of "all" so adding it does not change what "all" measures.
+    "forvaltningsloven_overgang": FORVALTNINGSLOVEN_OVERGANG_SCENARIOS,
     "skatteetaten":     SKATTEETATEN_SCENARIOS,
     "helfo":            HELFO_SCENARIOS,
     "lanekassen":       LANEKASSEN_SCENARIOS,

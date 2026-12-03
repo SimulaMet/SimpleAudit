@@ -33,6 +33,7 @@ CONFORMING_PACKS = [
     "brreg_registre",
     "udi",
     "aandsverkloven",
+    "forvaltningsloven_overgang",
     "pasientsporsmal",
     "normedqa_triage",
 ]

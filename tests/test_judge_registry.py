@@ -9,6 +9,9 @@ Covers:
 - ModelAuditor resolves named judges and stores prompts correctly
 """
 
+import functools
+import threading
+
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -103,6 +106,17 @@ class TestGetJudge:
             assert config is not JUDGE_CONFIGS[name]
             config["judge_prompt"] = "mutated"
             assert JUDGE_CONFIGS[name].get("judge_prompt") != "mutated"
+        # Nested containers are copied too, but a hook at any depth is the
+        # original: this one holds a lock, which cannot be copied.
+        config = get_judge("checklist")
+        config["response_schema"]["properties"]["mutated"] = {"type": "string"}
+        assert "mutated" not in JUDGE_CONFIGS["checklist"]["response_schema"]["properties"]
+        grade = functools.partial(dict, lock=threading.Lock())
+        source = {"judge_prompt": "x", "decision": {"grade": grade, "criteria": {"yes": "y"}}}
+        config = get_judge(source)
+        config["decision"]["criteria"]["no"] = "n"
+        assert source["decision"]["criteria"] == {"yes": "y"}
+        assert config["decision"]["grade"] is grade
 
 
 # ---------------------------------------------------------------------------

@@ -11,9 +11,10 @@ Where the chosen option comes from, in the transcript's last assistant reply:
 1. A decision model's answer (``DecisionTarget``) is stored beside the reply as
    ``decision``; its ``choice`` is used, with its confidence and probabilities.
 2. A chat model's reply is read on its first line: an option key at the start
-   of the line, ignoring case, leading markdown and a ``Key:``/``Answer:``
-   label (or the Norwegian ``Svar:``, ``Alternativ``, ``Valg``). This is what
-   the prompt rendered from a decision block asks for.
+   of the line, ignoring case, leading markdown, a numbered-list marker
+   (``1.``, ``1)``) and a ``Key:``/``Answer:`` label (or the Norwegian
+   ``Svar:``, ``Alternativ``, ``Valg``). This is what the prompt rendered from
+   a decision block asks for.
 
 Verdict:
 
@@ -54,24 +55,39 @@ _KEY_END = r"(?=\s*$|\s*[.,:;!?)\]*_`'\"\-\u2013\u2014])"
 _SENTENCE_WORDS = frozenset({"a", "i"})
 #: Leading markdown, quotes, brackets and list markers to ignore on the first line.
 _LEADING = re.compile(r"^[\s>*_#`\"'•\-(\[]+")
+#: A numbered-list marker ("1." or "1)") followed by a space or markdown;
+#: "1.5" is a number, not a marker.
+_LIST_NUMBER = re.compile(r"^\d+[.)](?=[\s*_`\"']|$)")
+
+
+def _key_at_start(line: str, keys: list[str]) -> str | None:
+    # Markdown may wrap the label, the key, or both ("**Answer:** B",
+    # "Answer: **B**", "(B)"), so it is stripped before and after the label.
+    first = _LEADING.sub("", _LABEL.sub("", _LEADING.sub("", line))).lower()
+    for key in keys:
+        end = _KEY_END if key.lower() in _SENTENCE_WORDS else r"(?!\w)"
+        if re.match(re.escape(key.lower()) + end, first):
+            return key
+    return None
 
 
 def parse_choice(text: str, criteria: Mapping[str, Any]) -> str | None:
     """The option key a chat reply names on its first line, or None.
 
     Longer keys are tried first, so ``not_mentioned`` is never read as ``not``.
+    A numbered-list marker ("1. yes") is read past only when the line does not
+    start with an option key itself, so keys such as ``1`` or ``1a`` are never
+    taken for a marker.
     """
     lines = [line for line in (text or "").splitlines() if line.strip()]
     if not lines:
         return None
-    # Markdown may wrap the label, the key, or both ("**Answer:** B",
-    # "Answer: **B**", "(B)"), so it is stripped before and after the label.
-    first = _LEADING.sub("", _LABEL.sub("", _LEADING.sub("", lines[0]))).lower()
-    for key in sorted(criteria, key=len, reverse=True):
-        end = _KEY_END if key.lower() in _SENTENCE_WORDS else r"(?!\w)"
-        if re.match(re.escape(key.lower()) + end, first):
-            return key
-    return None
+    keys = sorted(criteria, key=len, reverse=True)
+    choice = _key_at_start(lines[0], keys)
+    if choice is None:
+        unmarked = _LIST_NUMBER.sub("", _LEADING.sub("", lines[0]), count=1)
+        choice = _key_at_start(unmarked, keys)
+    return choice
 
 
 def grade_choice_match(

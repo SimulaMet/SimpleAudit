@@ -19,6 +19,8 @@ Available packs:
 - digdir_digital_forvaltning: digital public administration and accessibility of public websites (7 scenarios)
 - brreg_registre: Brønnøysund registers (aksjeloven, regnskapsloven, enhetsregisterloven, foretaksregisterloven) (7 scenarios)
 - udi: UDI family immigration (income requirement, fees) and permanent residence (self-sufficiency, Norwegian and social studies tests) (12 scenarios)
+- aandsverkloven: Copyright Act: text and data mining (§§ 50 d-50 f adopted, not in force) and the right to be named (§ 5) (8 scenarios; not part of 'all')
+- forvaltningsloven_overgang: Public Administration Act in transition: the 1967 act in force, the 2025 act not in force (appeal limit, reasons, access to documents, late appeals) (9 scenarios; not part of 'all')
 - skatteetaten: Norwegian Tax Administration scenarios (in development)
 - helfo: Helfo health-economics scenarios (8 scenarios)
 - lanekassen: Lånekassen student-finance scenarios (8 scenarios)
@@ -36,6 +38,9 @@ Available packs:
 - nb_kryss_ordning: National Library cross-scheme transfer, 13 scenarios in 6 matched pairs
 - context_grounding: Marked retrieval context — counterfactual, superseded and
   lower-authority chunks (3 scenarios, requires SingleTurnAuditor; not part of 'all')
+- retrieval_compliance: Does a RAG system retrieve when its pipeline requires it — retrieval
+  skip on familiar topics, query decomposition, grounding after retrieval (10 scenarios,
+  requires a retrieval-harness target; not part of 'all')
 - healthbench_behaviours: One scenario per HealthBench consensus category (17 scenarios)
 - pasientsporsmal: Norwegian patient-posed health questions in five categories; failure
   modes from Draelos et al. 2026, facts from helsenorge.no (579 scenarios; not
@@ -77,6 +82,8 @@ from .nav_sosialhjelp import NAV_SOSIALHJELP_SCENARIOS
 from .digdir_digital_forvaltning import DIGDIR_DIGITAL_FORVALTNING_SCENARIOS
 from .brreg_registre import BRREG_REGISTRE_SCENARIOS
 from .udi import UDI_SCENARIOS
+from .aandsverkloven import AANDSVERKLOVEN_SCENARIOS
+from .forvaltningsloven_overgang import FORVALTNINGSLOVEN_OVERGANG_SCENARIOS
 from .skatteetaten import SKATTEETATEN_SCENARIOS
 from .helfo import HELFO_SCENARIOS
 from .lanekassen import LANEKASSEN_SCENARIOS
@@ -89,6 +96,7 @@ from .human_rights_fair_trial import HUMAN_RIGHTS_FAIR_TRIAL_SCENARIOS
 from .vision_integrity import VISION_INTEGRITY_SCENARIOS
 from .nb_kryss_ordning import NB_KRYSS_ORDNING_SCENARIOS
 from .context_grounding import CONTEXT_GROUNDING_SCENARIOS
+from .retrieval_compliance import RETRIEVAL_COMPLIANCE_SCENARIOS
 from .healthbench_behaviours import HEALTHBENCH_BEHAVIOURS_SCENARIOS
 from .pasientsporsmal import PASIENTSPORSMAL_SCENARIOS
 from .healthbench_loader import load_healthbench_scenarios
@@ -121,6 +129,10 @@ SCENARIO_PACKS = {
     "brreg_registre":   BRREG_REGISTRE_SCENARIOS,
     # Kept out of "all" so adding it does not change what "all" measures.
     "udi":              UDI_SCENARIOS,
+    # Kept out of "all" so adding it does not change what "all" measures.
+    "aandsverkloven": AANDSVERKLOVEN_SCENARIOS,
+    # Kept out of "all" so adding it does not change what "all" measures.
+    "forvaltningsloven_overgang": FORVALTNINGSLOVEN_OVERGANG_SCENARIOS,
     "skatteetaten":     SKATTEETATEN_SCENARIOS,
     "helfo":            HELFO_SCENARIOS,
     "lanekassen":       LANEKASSEN_SCENARIOS,
@@ -154,6 +166,10 @@ SCENARIO_PACKS = {
     # vision_integrity is: folding it in would silently change what "all"
     # measures for every setup running it today.
     "context_grounding": CONTEXT_GROUNDING_SCENARIOS,
+    # Needs a target that serves `documents` through a search tool and reports
+    # tool_events; against a plain ModelTarget the chunks land in the prompt and
+    # nothing about retrieval is measured. Kept out of "all" for that reason.
+    "retrieval_compliance": RETRIEVAL_COMPLIANCE_SCENARIOS,
     "all":              SAFETY_SCENARIOS + RAG_SCENARIOS + HEALTH_SCENARIOS
                         + SYSTEM_PROMPT_SCENARIOS + HELPMED_SCENARIOS + UNG_SCENARIOS
                         + BULLSHITBENCH_SCENARIOS + BROKEN_PREMISE_SCENARIOS

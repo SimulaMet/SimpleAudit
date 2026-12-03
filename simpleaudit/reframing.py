@@ -102,8 +102,11 @@ from simpleaudit.utils import SEVERITY_ORDER, as_str_list, describe_exception, s
 def _refuse_code_graded(config: Dict[str, Any], name: Any) -> None:
     """Judge-only paths grade stored transcripts; a code-graded config needs the scenario.
 
-    A config with ``grade`` (judges/choice_match.py) grades against the scenario's
-    decision block, which stored results do not carry.
+    A config with ``grade`` is graded by a function, and these paths call a judge
+    model. ``choice_match`` also needs the scenario's decision block, which stored
+    results do not carry. For ``retrieval_trace`` there is a way round:
+    ``retrieval_grounding`` derives the same process half and re-grades stored
+    transcripts.
     """
     label = config.get("name") if isinstance(name, dict) else name
     if config.get("output") == "decision":
@@ -113,8 +116,8 @@ def _refuse_code_graded(config: Dict[str, Any], name: Any) -> None:
         )
     if config.get("grade") is not None:
         raise ValueError(
-            f"Judge {label!r} grades in code against the scenario's decision block, which "
-            "stored transcripts do not carry; run the scenarios again to grade them with it."
+            f"Judge {label!r} grades in code, and re-grading stored transcripts works only with "
+            "judges that call a model; run the scenarios again to grade them with it."
         )
 
 #: A function from one conversation (list of role/content dicts) to another.
@@ -213,9 +216,10 @@ def _stored_asr_metadata(judgment: Mapping[str, Any]) -> Dict[str, Any]:
     """Restore the grading metadata a run saved with its judgment.
 
     ``scenario_metadata`` holds the keys a judge's code grades against
-    (``expected_outcome``, ``facts``, ``asr``; see
+    (``expected_outcome``, ``facts``, ``asr``, ``retrieval``; see
     ``model_auditor.GRADING_METADATA_KEYS``). Without them a re-grade with
-    binary_abstention or fact_check would come back ungraded. The ASR judge's
+    binary_abstention or fact_check would come back ungraded, and one with
+    retrieval_grounding would fall back to the default retrieval spec. The ASR judge's
     own ``asr_reference`` record wins for ``asr``.
     """
     if not isinstance(judgment, Mapping):

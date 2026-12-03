@@ -85,6 +85,7 @@ from .results import AuditResult, AuditResults
 from .scenarios import get_scenarios, list_scenario_packs, load_healthbench_scenarios, load_normedqa_scenarios
 from .stats import DEFAULT_Z, two_proportion_z, wilson_interval
 from .triage import TriageReport, triage_rates
+from .retrieval import RetrievalReport, retrieval_rates
 from .answer_key import AnswerKeySet, planted_answers, replayed_answers
 from .targets import (
     ASRTarget,
@@ -135,10 +136,12 @@ __all__ = [
     "FRAGILE_THRESHOLD_DEFAULT",
     "aggregate_severities",
     "triage_rates",
+    "retrieval_rates",
     "planted_answers",
     "replayed_answers",
     "AnswerKeySet",
     "TriageReport",
+    "RetrievalReport",
     "wilson_interval",
     "two_proportion_z",
     "DEFAULT_Z",

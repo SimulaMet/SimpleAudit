@@ -15,6 +15,25 @@ Design notes:
     - **Tokens are nullable.** External apps rarely report usage, so
       ``input_tokens`` / ``output_tokens`` stay ``None`` unless the response
       explicitly provides them.
+    - **Transient failures are retried.** HTTP 408, 429 and 5xx (but not 501,
+      505 or 511), timeouts and dropped connections are retried
+      ``max_retries`` times (default 2), waiting ``retry_backoff * 2**attempt``
+      seconds plus up to 25% jitter, or for the server's ``Retry-After``, at
+      most 60 s per wait; any other 4xx fails the turn at once. A retried
+      request can reach the app twice: every attempt sends the same body and
+      the same ``X-SimpleAudit-Turn-ID`` header, so the app can drop the
+      duplicate. A turn can take up to roughly ``(max_retries + 1) * timeout``
+      plus the waits, about 5 minutes with the defaults. It can take longer:
+      httpx applies ``timeout`` to each phase of a request (connecting,
+      sending, each read of the reply), not to the whole request.
+      ``max_retries=0`` sends each turn once.
+    - **Connections are reused.** Without an injected ``client``, the target
+      keeps one ``httpx.AsyncClient`` per event loop, with no connection cap,
+      closed when that loop shuts down or by ``aclose()``. With
+      ``max_retries=0`` it opens a new connection for each turn. An injected
+      client stays the caller's, with its own timeout and limits. If you run
+      turns on a loop you close yourself without ``shutdown_asyncgens()``,
+      ``await target.aclose()`` before closing it.
 """
 
 from __future__ import annotations
@@ -24,6 +43,7 @@ import warnings
 from typing import Any, Dict, List, Optional, Union
 
 from ..context_marks import document_texts
+from ._http import LoopClients, send_with_retries
 from .base import (
     token_count as _token_count,
     TargetContext,
@@ -127,6 +147,12 @@ class HTTPAppTarget:
         # prompt is a leading system message in "messages" mode and cannot be
         # sent in other modes.
         system_field: Optional[str] = None,
+        # Retries after a transient failure (HTTP 408, 429, a 5xx other than
+        # 501, 505 or 511, a timeout or a dropped connection), waiting
+        # retry_backoff * 2**attempt seconds plus up to 25% jitter, or the
+        # server's Retry-After (both capped at 60 s).
+        max_retries: int = 2,
+        retry_backoff: float = 0.5,
     ) -> None:
         self.url = url
         self.method = method.upper()
@@ -139,7 +165,10 @@ class HTTPAppTarget:
         self.documents_field = documents_field
         self.token_paths = token_paths
         self.system_field = system_field
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
         self._warned_system = False
+        self._own_clients = LoopClients()
 
     def _build_body(
         self,
@@ -227,23 +256,24 @@ class HTTPAppTarget:
             if context.audit_run_id:
                 headers.setdefault("X-SimpleAudit-Run-ID", context.audit_run_id)
 
-        owns_client = self._client is None
-        if client := self._client:
-            pass
-        else:
-            import httpx
-
-            client = httpx.AsyncClient(timeout=self.timeout)
+        client = self._client
+        options: dict[str, Any] = {}
+        if client is None:
+            client = await self._own_clients.get(
+                timeout=self.timeout, keep_alive=self.max_retries > 0
+            )
+            # Per request, so a changed self.timeout applies to a client made earlier.
+            options["timeout"] = self.timeout
+        resp = await send_with_retries(
+            lambda: client.request(self.method, self.url, json=body, headers=headers, **options),
+            max_retries=self.max_retries,
+            retry_backoff=self.retry_backoff,
+        )
+        resp.raise_for_status()
         try:
-            resp = await client.request(self.method, self.url, json=body, headers=headers)
-            resp.raise_for_status()
-            try:
-                data = resp.json()
-            except ValueError:
-                data = resp.text
-        finally:
-            if owns_client:
-                await client.aclose()
+            data = resp.json()
+        except ValueError:
+            data = resp.text
 
         if self.response_path:
             content = _lookup_path(data, self.response_path)
@@ -276,3 +306,7 @@ class HTTPAppTarget:
             input_tokens=_token_count(in_tok),
             output_tokens=_token_count(out_tok),
         )
+
+    async def aclose(self) -> None:
+        """Close the client this target opened on the running loop; an injected one stays open."""
+        await self._own_clients.aclose()

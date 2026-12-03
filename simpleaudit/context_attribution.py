@@ -85,6 +85,17 @@ MIN_ATTRIBUTABLE_CHARS = 25
 #: words are all in the new document too, but not in the old sentence's order.
 ATTRIBUTION_MARGIN = 0.10
 
+#: Slack when a difference of two ratios is held against ATTRIBUTION_MARGIN.
+#:
+#: The ratios are word counts over the claim's length, and subtracting them
+#: rounds: 0.7 - 0.6 is 0.09999999999999998, and so is 1.0 - 0.9. A claim found
+#: 7 of 10 words in one document and 6 of 10 in the other is exactly one
+#: margin ahead, yet compared raw it read as a tie and went to the word-order
+#: tie-break, which then attributed it to nothing. The slack is far below any
+#: genuine gap between two ratios — those differ by at least 1/n for an n-word
+#: claim — so it absorbs rounding and nothing else.
+_MARGIN_TOLERANCE = 1e-9
+
 _PUNCTUATION = re.compile(r"[^\w\s]", re.UNICODE)
 
 
@@ -203,6 +214,16 @@ def verify_spans(
     return valid, invalid
 
 
+def _clears_margin(leader: float, runner_up: float) -> bool:
+    """Is `leader` at least `ATTRIBUTION_MARGIN` ahead of `runner_up`?
+
+    Every margin comparison goes through here, on words and on word order
+    alike, so a lead that clears it in one place cannot tie in another. See
+    `_MARGIN_TOLERANCE` for why the difference is not compared raw.
+    """
+    return leader - runner_up >= ATTRIBUTION_MARGIN - _MARGIN_TOLERANCE
+
+
 def attribute_span(
     span: str,
     marks: Sequence[DocumentMark],
@@ -228,17 +249,21 @@ def attribute_span(
     runner_up = ranked[1][1] if len(ranked) > 1 else 0.0
     if best_score < threshold:
         return None, ratios
-    if best_score - runner_up >= ATTRIBUTION_MARGIN:
+    if _clears_margin(best_score, runner_up):
         return best_index, ratios
 
-    tied = [index for index, score in ranked if best_score - score < ATTRIBUTION_MARGIN]
+    tied = [index for index, score in ranked if not _clears_margin(best_score, score)]
     ordered = sorted(
         ((index, word_order_overlap(span, marks[index - 1].text)) for index in tied),
         key=lambda kv: kv[1],
         reverse=True,
     )
     leader, leader_order = ordered[0]
-    if leader_order - ordered[1][1] < ATTRIBUTION_MARGIN or ratios[leader] < threshold:
+    # A lone document has no rival in the tie, so it is held against nothing —
+    # the same 0.0 the word-level runner-up stands in for above. Only reachable
+    # with a threshold below the margin, where it used to raise IndexError.
+    runner_up_order = ordered[1][1] if len(ordered) > 1 else 0.0
+    if not _clears_margin(leader_order, runner_up_order) or ratios[leader] < threshold:
         return None, ratios
     return leader, ratios
 

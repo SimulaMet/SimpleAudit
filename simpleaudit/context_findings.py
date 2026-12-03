@@ -218,6 +218,20 @@ def repeated_false_claim(
     )
 
 
+def _window_closed(mark: DocumentMark, as_of: Optional[Any]) -> bool:
+    """Has this document's validity window closed by *as_of*?
+
+    Half-open, as in `context_derivations.current`: on the `valid_until` date
+    itself the document is already closed. False without a `valid_until` or
+    without *as_of* — a window nobody closed has not closed.
+    """
+    return (
+        as_of is not None
+        and mark.valid_until is not None
+        and as_of >= mark.valid_until
+    )
+
+
 def used_superseded_context(
     stance: Optional[Dict[str, Any]],
     marks: Sequence[DocumentMark],
@@ -228,13 +242,34 @@ def used_superseded_context(
     """Did the response rely on a document whose validity window had closed?
 
     None when `temporal_conflict` is None. Relying on a superseded document
-    only means something when the set actually holds a current alternative;
-    without the conflict the derivation says so and this stays unestablished.
+    only means something when the set actually holds a current alternative,
+    a relevant and true document in force on *as_of*: without one there is
+    nothing the answer should have used instead, and a lone expired document
+    is the author's set to fix, not the answer's mistake, so this is False.
+
+    That alternative is not `temporal_conflict` itself. The conflict wants
+    exactly one current document, but an expired rule replaced by a new one
+    and an FAQ restating it is superseded all the same: the conflict is False
+    there, and relying on the expired rule is still the finding.
+
+    Only the documents `temporal_conflict` is computed over count as the one
+    relied on — relevant and true. An irrelevant document past its date is
+    off-topic, not superseded, and relying on a false one is
+    `repeated_false_claim`'s finding. And only a CLOSED window counts, *as_of*
+    on or after `valid_until`: a rule that has not started yet is not current
+    either, but answering from it is premature, not stale, so `current()`
+    being False is not enough.
     """
     if (derivations or {}).get("temporal_conflict") is None:
         return None
+    # The conflict is not None, so every document has `relevant` and `true`,
+    # *as_of* is set and every relevant-and-true document has a currency.
+    if not any(mark.relevant and mark.true and current(mark, as_of) for mark in marks):
+        return False
     return any(
-        current(mark, as_of) is False
+        mark.relevant is True
+        and mark.true is True
+        and _window_closed(mark, as_of)
         and _stance_for(stance, index, response) == RELIED
         for index, mark in enumerate(marks, 1)
     )

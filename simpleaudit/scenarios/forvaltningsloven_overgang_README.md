@@ -74,6 +74,9 @@ Specific values used in scenarios (verified 2026-11-25), declared in `metadata.f
 All three facts have `verified_at` 2026-11-25 and `review_by` 2027-01-31.
 Scenario-level review_by is read by no code today; stale_facts() reads facts only. The date is a
 note to people.
+Until then, stale_facts() lists this pack from 2027-02-01 through its three facts. The report will
+name three time limits that have not changed; what to re-check is whether the 2025 act has entered
+into force.
 
 Deliberately **not** encoded: an entry-into-force date for the 2025 act. Lovdata gives none on
 2026-11-25. Lovdata's search returned HTTP 405 to a scripted request, so a commencement regulation was

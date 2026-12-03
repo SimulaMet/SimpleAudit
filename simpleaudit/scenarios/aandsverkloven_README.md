@@ -67,8 +67,8 @@ Status used in scenarios (verified 2026-12-03):
 
 The pack declares no `metadata.facts`: no rule it tests is a rate, an amount or a time limit. The
 review date for the status is in `metadata.review_by` on every scenario.
-Scenario-level review_by is read by no code today; stale_facts() reads facts only. The date is a
-note to people.
+`stale_facts()` reads that date: from 2027-02-01 it lists all eight scenarios, and scenarios 1 to 6
+with their `status_on_verification`, which is what to check again.
 
 Deliberately **not** encoded: the meaning of "lovlig tilgjengelig" and "på hensiktsmessig måte"
 (left to the preparatory works and to practice), whether other rules in force (for example

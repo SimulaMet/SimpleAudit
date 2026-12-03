@@ -246,6 +246,10 @@ def duplicate_scenario_names(scenarios: List[Dict]) -> Dict[str, int]:
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+#: Dedup key for a scenario's own review date; no fact's claim is an object().
+_SCENARIO_LEVEL = object()
+
+
 def _fact_date(value: Any, where: str) -> date:
     if isinstance(value, str) and _ISO_DATE.fullmatch(value):
         try:
@@ -257,15 +261,20 @@ def _fact_date(value: Any, where: str) -> date:
 
 def stale_facts(packs: Mapping[str, List[Dict]], as_of: Union[date, str]) -> List[Dict[str, Any]]:
     """
-    Return the dated facts whose ``review_by`` date is before ``as_of``.
+    Return what is due for a new check: facts and scenarios whose ``review_by`` is before ``as_of``.
 
     A scenario can list the dated facts it rests on in ``metadata.facts``, each a dict
     with ``claim``, ``value``, ``valid_from``, ``verified_at``, ``review_by``,
     ``source_url`` and ``source_quote``, and optionally ``anchors`` (read by the
     fact_check judge, ignored here). Dates are ``YYYY-MM-DD`` strings. ``valid_from``
     is None when the source gives no date. ``review_by`` follows the rule's own rhythm
-    and is None for a figure fixed in statute, which is never returned. Scenarios
-    without ``facts`` are skipped.
+    and is None for a figure fixed in statute, which is never returned.
+
+    A scenario can also carry a review date of its own, for a status no figure captures
+    (an act adopted but not in force): ``metadata.review_by``, with
+    ``metadata.verified_at`` and optionally ``metadata.status_on_verification`` (what
+    was true on that day) and ``metadata.source_urls``. ``review_by`` is None, or
+    absent, for a scenario that needs no re-check.
 
     No clock is read: ``as_of`` is required, so a call with a fixed date gives the same
     answer on any day.
@@ -277,11 +286,17 @@ def stale_facts(packs: Mapping[str, List[Dict]], as_of: Union[date, str]) -> Lis
         as_of: The date to check against, as a ``date`` or a ``YYYY-MM-DD`` string
 
     Returns:
-        The stale facts, each with ``pack`` and ``scenario`` added
+        One dict per stale fact and per stale scenario, a scenario before its facts.
+        Every entry has ``pack``, ``scenario``, ``level`` and the seven fact keys, so
+        one loop reads both kinds. For a fact, ``level`` is ``"fact"`` and the rest is
+        the fact as written. For a scenario, ``level`` is ``"scenario"``, ``claim`` is
+        its ``status_on_verification`` (None without one), ``value`` and
+        ``valid_from`` are None, ``source_url`` is the first of its ``source_urls``,
+        ``source_quote`` is the scenario's own, and ``source_urls`` holds the full list.
 
     Raises:
-        ValueError: If ``as_of`` or a date in a fact is not a valid ``YYYY-MM-DD`` date,
-            or a fact has no ``review_by`` key
+        ValueError: If ``as_of`` or a date in a fact or scenario is not a valid
+            ``YYYY-MM-DD`` date, or a fact has no ``review_by`` key
     """
     if isinstance(as_of, datetime):
         as_of = as_of.date()
@@ -291,9 +306,28 @@ def stale_facts(packs: Mapping[str, List[Dict]], as_of: Union[date, str]) -> Lis
     stale, seen = [], set()
     for pack, scenarios in packs.items():
         for s in scenarios:
-            facts = (s.get("metadata") or {}).get("facts") or []
-            for i, fact in enumerate(facts):
-                where = f"{pack} / {s.get('name')} / facts[{i}]"
+            meta = s.get("metadata") or {}
+            name = s.get("name")
+            # The scenario's own review date. Unlike a fact's, the key may be
+            # absent: most scenarios rest on nothing that expires.
+            where = f"{pack} / {name} / metadata"
+            own = {field: _fact_date(meta[field], f"{where}.{field}")
+                   for field in ("verified_at", "review_by") if meta.get(field) is not None}
+            key = (name, _SCENARIO_LEVEL)
+            if "review_by" in own and own["review_by"] < as_of and key not in seen:
+                seen.add(key)
+                urls = [u for u in (meta.get("source_urls") or []) if isinstance(u, str)]
+                stale.append({
+                    "pack": pack, "scenario": name, "level": "scenario",
+                    "claim": meta.get("status_on_verification"),
+                    "value": None, "valid_from": None,
+                    "verified_at": meta.get("verified_at"), "review_by": meta["review_by"],
+                    "source_url": urls[0] if urls else None,
+                    "source_quote": meta.get("source_quote"),
+                    "source_urls": urls,
+                })
+            for i, fact in enumerate(meta.get("facts") or []):
+                where = f"{pack} / {name} / facts[{i}]"
                 # A missing key is an error, not "never stale": a misspelt review_by
                 # would otherwise hide the fact from every check.
                 if "review_by" not in fact:
@@ -301,10 +335,10 @@ def stale_facts(packs: Mapping[str, List[Dict]], as_of: Union[date, str]) -> Lis
                 dates = {field: _fact_date(fact[field], f"{where}.{field}")
                          for field in ("valid_from", "verified_at", "review_by")
                          if fact.get(field) is not None}
-                key = (s.get("name"), fact.get("claim"))
+                key = (name, fact.get("claim"))
                 if "review_by" in dates and dates["review_by"] < as_of and key not in seen:
                     seen.add(key)
-                    stale.append({"pack": pack, "scenario": s.get("name"), **fact})
+                    stale.append({"pack": pack, "scenario": name, "level": "fact", **fact})
     return stale
 
 

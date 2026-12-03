@@ -71,12 +71,10 @@ Specific values used in scenarios (verified 2026-11-25), declared in `metadata.f
 - **Outer limit for a late appeal:** 1 year, § 31 third paragraph (`valid_from` 1978-01-01). The same
   in the new act, § 65 (3).
 
-All three facts have `verified_at` 2026-11-25 and `review_by` 2027-01-31.
-Scenario-level review_by is read by no code today; stale_facts() reads facts only. The date is a
-note to people.
-Until then, stale_facts() lists this pack from 2027-02-01 through its three facts. The report will
-name three time limits that have not changed; what to re-check is whether the 2025 act has entered
-into force.
+All three facts have `verified_at` 2026-11-25 and `review_by` 2027-01-31, and every scenario
+carries the same two dates in its own `metadata`. From 2027-02-01 `stale_facts()` lists both: each
+scenario with its `status_on_verification` (the 2025 act not in force, the 1967 act applies), and
+the three time limits. The time limits have not changed; what to check again is the status.
 
 Deliberately **not** encoded: an entry-into-force date for the 2025 act. Lovdata gives none on
 2026-11-25. Lovdata's search returned HTTP 405 to a scripted request, so a commencement regulation was

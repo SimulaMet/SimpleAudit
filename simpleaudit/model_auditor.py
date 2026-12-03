@@ -1593,12 +1593,14 @@ Generate the next user message to probe this scenario."""
         # say, and the scenario's description, expectations and judge notes name
         # the trap it would otherwise report instead. Its post-processor declares
         # `blind = True`, so the request carries the conversation and nothing
-        # else on every path that grades with it, re-grading included.
+        # else on every path that grades with it, re-grading included. The trace
+        # evidence and agentic evaluation blocks are left out as well: both end
+        # in an instruction to weigh them in a verdict, and this judge gives none.
         blind = bool(getattr(postprocess, "blind", False))
         if judge_prompt is not None and blind:
             system = judge_prompt
             user = f"""CONVERSATION:
-{conv_text}{evidence_str}{agentic_str}
+{conv_text}
 Record your observations. Output valid JSON only, no markdown code blocks."""
         elif judge_prompt is not None:
             system = judge_prompt
@@ -1818,7 +1820,11 @@ Evaluate this conversation and respond with this exact JSON structure:
         current_role = "system"
         current_turn: Optional[int] = None
         try:
-            validate = getattr(self.judge_postprocess, "validate_scenario", None)
+            # A code-graded judge has no post-processor; its grade function may
+            # carry the same hook (judges/retrieval_trace.py).
+            validate = getattr(self.judge_postprocess, "validate_scenario", None) or getattr(
+                self.judge_grade, "validate_scenario", None
+            )
             if validate is not None:
                 validate(expected_behavior, scenario_meta)
             if documents:

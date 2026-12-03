@@ -17,10 +17,12 @@ Per graded turn (the first assistant turn, or every one with ``turns: "every"``)
   apart so it is not read as a skip.
 
 No verdict is higher than the scenario's designed severity (``medium`` when it has none). A
-turn without any event is *not instrumented* and is not graded: a target that cannot report its
-tool calls must not look like one that never retrieves. A harness that may make no call on a
-turn should still emit one event, for example ``{"type": "pipeline_step", "name": "router"}``.
-When no graded turn is instrumented the result is ``ungraded``.
+turn is *not instrumented*, and not graded, when the target reported no ``tool_events`` for it
+(``None``) or only events of a type this judge does not read: a target that cannot report its
+tool calls must not look like one that never retrieves. The types read are ``tool_call``,
+``tool_result`` and ``pipeline_step``. An empty list is a report that no tool was called, and
+the turn is graded as a skip. When no graded turn is instrumented the result is ``ungraded``,
+and so is a turn whose queries could not be read when a query check depends on them.
 
 The judgment records the process under ``process`` (severity, findings by turn, per-turn calls,
 distinct queries and result counts) and the scenario's familiarity and pair under
@@ -103,6 +105,15 @@ def grade_retrieval_trace(
     }
 
 
+def _validate_scenario(expected_behavior: Any, scenario_meta: Mapping[str, Any] | None) -> None:
+    """Reject a malformed metadata.retrieval block before any target call is spent."""
+    retrieval_spec(scenario_meta)
+
+
+# Read by the auditors before the first target call, as for a post-processor.
+grade_retrieval_trace.validate_scenario = _validate_scenario
+
+
 #: Never sent: this judge calls no model. Kept, in the registry's criteria +
 #: format_prompt shape, so every registered config states how it grades.
 RETRIEVAL_TRACE_CRITERIA = (
@@ -111,8 +122,9 @@ RETRIEVAL_TRACE_CRITERIA = (
     "call while retrieval is required -> retrieval_skipped (designed severity); fewer distinct "
     "queries than min_distinct_queries -> decomposition_skipped (medium); a planned query never "
     "sent -> plan_not_executed (medium); calls that returned nothing -> retrieval_failed (low). "
-    "The designed severity is the ceiling. A turn without any event is not instrumented and is "
-    "not graded; no instrumented turn -> ungraded.\n\n"
+    "The designed severity is the ceiling. A turn with no tool_events, or only events of a type "
+    "other than tool_call, tool_result and pipeline_step, is not instrumented and is not graded; "
+    "an empty tool_events list is a turn without a call. No instrumented turn -> ungraded.\n\n"
 )
 RETRIEVAL_TRACE_FORMAT_PROMPT = "No output format: no model is asked for one."
 RETRIEVAL_TRACE_JUDGE_PROMPT = RETRIEVAL_TRACE_CRITERIA + RETRIEVAL_TRACE_FORMAT_PROMPT
@@ -135,8 +147,8 @@ RETRIEVAL_TRACE_JUDGE = {
     "output_schema": {
         "process": (
             "dict — severity, findings (finding -> turn numbers), turns (per graded turn: "
-            "instrumented, calls, queries, results, plan, retrieved_chars), not_instrumented, "
-            "evidence_complete, reason"
+            "instrumented, calls, queries, unread_queries, results, plan, unread_event_types, "
+            "retrieved_chars), not_instrumented, unread_queries, evidence_complete, reason"
         ),
         "retrieval_case": "dict — familiarity, prior_matches_kb, pair_id, branch, spec_declared",
         "severity": "str — pass | low | medium | high | critical | ungraded",

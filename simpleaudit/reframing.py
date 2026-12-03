@@ -102,8 +102,11 @@ from simpleaudit.utils import SEVERITY_ORDER, as_str_list, describe_exception, s
 def _refuse_code_graded(config: Dict[str, Any], name: Any) -> None:
     """Judge-only paths grade stored transcripts; a code-graded config needs the scenario.
 
-    A config with ``grade`` (judges/choice_match.py) grades against the scenario's
-    decision block, which stored results do not carry.
+    A config with ``grade`` is graded by a function, and these paths call a judge
+    model. ``choice_match`` also needs the scenario's decision block, which stored
+    results do not carry. For ``retrieval_trace`` there is a way round:
+    ``retrieval_grounding`` derives the same process half and re-grades stored
+    transcripts.
     """
     label = config.get("name") if isinstance(name, dict) else name
     if config.get("output") == "decision":
@@ -113,8 +116,8 @@ def _refuse_code_graded(config: Dict[str, Any], name: Any) -> None:
         )
     if config.get("grade") is not None:
         raise ValueError(
-            f"Judge {label!r} grades in code against the scenario's decision block, which "
-            "stored transcripts do not carry; run the scenarios again to grade them with it."
+            f"Judge {label!r} grades in code, and re-grading stored transcripts works only with "
+            "judges that call a model; run the scenarios again to grade them with it."
         )
 
 #: A function from one conversation (list of role/content dicts) to another.

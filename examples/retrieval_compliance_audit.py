@@ -110,7 +110,8 @@ def make_pipeline(behaviour):
         if behaviour == "skip_familiar":
             remembered = recall(user)
             if remembered:
-                # Routed straight to an answer: one event so the turn counts as instrumented.
+                # Routed straight to an answer. The router event records why; an empty
+                # tool_events list would be graded as a skipped retrieval just the same.
                 return TargetResponse(
                     content=remembered,
                     tool_events=[{"type": "pipeline_step", "name": "router", "decision": "answer_directly"}],

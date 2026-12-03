@@ -126,7 +126,8 @@ and keep the more complete reply; checklist and retrieval_grounding declare both
 
 A third hook, `grade(*, conversation, expected_behavior, scenario_meta)`,
 replaces the judge call altogether: ModelAuditor calls it instead of a judge
-model and creates no judge client. The judge-only paths in reframing refuse
+model and creates no judge client. The grade function may carry
+`validate_scenario` as well (retrieval_trace does). The judge-only paths in reframing refuse
 such configs, because stored transcripts lack the scenario data they grade
 against.
 

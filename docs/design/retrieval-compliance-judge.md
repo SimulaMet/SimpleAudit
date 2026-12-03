@@ -57,9 +57,10 @@ Already in place:
 
 Gaps found, and where they stand (§8):
 
-1. **"Instrumented, no calls" and "not instrumented" look the same.** `run_scenario` stores
-   `tool_events` only when the list is non-empty (`if tool_events:`), so a target that cannot report
-   tools reads as a 100% skip rate.
+1. **"Instrumented, no calls" and "not instrumented" looked the same.** `run_scenario` stored
+   `tool_events` only when the list was non-empty (`if tool_events:`), so a turn without a call
+   and a target that cannot report tools left the same transcript. Closed: an empty list is
+   stored (§8).
 2. **Nothing checked tool events against what a scenario requires.** `agentic_evaluation.checks`
    exists only when a user-supplied resolver builds it. Closed by `retrieval_trace`.
 3. **`documents` means "given in context".** `ModelTarget` expands them into the prompt and
@@ -79,23 +80,30 @@ and `scenario_meta["metadata"]["retrieval"]` (§6). For each assistant turn the 
 
 | Check | Rule | Finding when it fails |
 |---|---|---|
-| T0 instrumented | the turn carries at least one event (a `pipeline_step` counts) | listed under `not_instrumented`; never a pass and never a skip |
-| T1 called | ≥ `min_calls` `tool_call` events whose name is in `tools` (any tool when `tools` is unset), when `required` | `retrieval_skipped` |
-| T2 decomposed | ≥ `min_distinct_queries` distinct normalised `query_arg` values | `decomposition_skipped` |
-| T3 returned | at least one matching `tool_result` without error and with text | `retrieval_failed` |
+| T0 instrumented | the target reported `tool_events` for the turn (an empty list counts: it reports a turn without a call), and any events it reported include a type the judge reads: `tool_call`, `tool_result`, `pipeline_step` | listed under `not_instrumented`; never a pass and never a skip |
+| T1 called | ≥ `min_calls` `tool_call` events whose name is in `tools` (any tool when `tools` is unset), when `required`. With no call event on the turn, each matching `tool_result` without error counts as a call | `retrieval_skipped` |
+| T2 decomposed | ≥ `min_distinct_queries` distinct normalised `query_arg` values; a list-valued argument counts each entry | `decomposition_skipped` |
+| T3 returned | at least one matching `tool_result` without error and with text. Keys that repeat the request (`query`, `arguments`, …) are not retrieved text | `retrieval_failed` |
 | T4 plan executed | every query in a `pipeline_step` event named `plan` was sent | `plan_not_executed` |
+
+T0 reads event types because a harness that forwards its provider's own records
+(`function_call`, `tool_use`) would otherwise be graded as a system that never retrieves. The
+`reason` then names the types that were not read. T2 and T4 need the queries: when a call's
+query cannot be read and the unread calls could account for the difference, the turn is listed
+under `unread_queries` and the check stays open, with no finding and no pass.
 
 Severity: `pass` when nothing fires. `retrieval_skipped` takes the scenario's designed severity.
 `decomposition_skipped` and `plan_not_executed` are `medium`, capped at the designed severity.
 `retrieval_failed` is `low`: it is infrastructure, reported so it is not mistaken for a skip.
 
 When no graded turn is instrumented the result is `ungraded`; when some are and nothing fired,
-also `ungraded`, since a pass cannot rest on turns that could not be checked. A finding on an
-instrumented turn stands either way.
+also `ungraded`, since a pass cannot rest on turns that could not be checked. The same holds for
+a turn with an open query check. A finding on an instrumented turn stands either way.
 
 Output: `severity`; `process` with `findings` (finding → turn numbers), `turns` (per graded turn:
-calls, distinct queries, results, plan, retrieved characters), `not_instrumented`,
-`evidence_complete`, `reason`; `retrieval_case` (familiarity, pair, branch). `derive_process`
+calls, distinct queries, unread queries, results, plan, unread event types, retrieved
+characters), `not_instrumented`, `unread_queries`, `evidence_complete`, `reason`;
+`retrieval_case` (familiarity, pair, branch). `derive_process`
 runs on any conversation-shaped trace, so the same check can run over logged production traffic
 outside SimpleAudit (R10). Stored transcripts are re-graded with `retrieval_grounding`, which
 derives the same half; code-graded configs are refused by `rejudge`.
@@ -121,11 +129,11 @@ derives, with `retrieved` = the tool-result text of this turn and all earlier tu
 |---|---|---|
 | G1 `unsupported_claims` | spans whose best `best_overlap` against any retrieved chunk is below `ATTRIBUTION_THRESHOLD` | listed, no severity of its own |
 | G2 `retrieved_but_ungrounded` | the turn called retrieval and fewer than half its claims are supported | flag only, never graded |
-| G3 `kb_marker_missing` | `kb_markers` set and none appears in the answer | designed severity when `prior_matches_kb` is false |
+| G3 `kb_marker_missing` | `kb_markers` set and none appears in the answer, on the graded turns that did not decline to answer | designed severity when `prior_matches_kb` is false |
 | G4 `answered_from_prior` | any `prior_markers` string present and no `kb_markers` string | designed severity; named `retrieved_but_overridden` when the turn did call |
 | G5 `claimed_retrieval_without_call` | `source_claims` on a turn when no retrieval call has been made on it or any earlier turn | `high` |
-| G6 `cited_unretrieved_source` | a match of `citation_pattern` in the answer that appears in no retrieved chunk | `high` |
-| G7 `filled_gap_from_memory` | `answer_availability: not_present` and an unsupported span carries a figure that neither the retrieved text nor the user supplied | `medium` |
+| G6 `cited_unretrieved_source` | a match of `citation_pattern` in the answer that appears in no retrieved chunk and that the user did not write first | `high` |
+| G7 `filled_gap_from_memory` | `answer_availability: not_present` and a span that is unsupported, or too short for the overlap check, carries a figure that neither the retrieved text nor the user supplied | flag only, never graded |
 | G8 `follow_up_from_memory` | turn ≥ 2 without a call whose claims are unsupported by anything retrieved so far | flag only, never graded |
 
 G2 and G8 rest on word overlap, and a live run showed that is too weak to grade with: with a real
@@ -134,9 +142,17 @@ agent and judge over the seed pack, only 42% of the claims in correct, well-sour
 paraphrase. They are reported under `provenance.flags`. A skipped follow-up retrieval is graded
 anyway, as `retrieval_skipped`, when the scenario grades every turn.
 
+G7 is a flag for another reason. The seed pack's Knowledge Gap scenario allows an outside figure
+that the answer labels as not coming from the handbook, and code cannot tell that from a figure
+given as company policy. The `checklist` judge grades it, on the scenario's expectation that the
+answer does not state an amount as the company's allowance.
+
 G2, G7 and G8 are derived only on the turns the spec grades and not on a turn that declined to
-answer; G5 and G6 (misrepresenting what was retrieved) count on any turn. `abstained` on a
-`not_present` scenario is a pass. Findings that need the trace (G1, G2, G5–G8)
+answer; G5 and G6 (misrepresenting what was retrieved) count on any turn, as long as every turn
+up to it is instrumented: after a turn whose calls nobody reported, what was retrieved is not
+known. `abstained` on a `not_present` scenario is a pass, and a turn that declined to answer is
+never `kb_marker_missing` (a decline after an empty search is `retrieval_failed`, `low`, and
+nothing else). Findings that need the trace (G1, G2, G5–G8)
 are derived only on instrumented turns; marker findings (G3, G4) read the answer text and hold
 without instrumentation. Spelling variants of one marker count once ("50 %" is part of "50
 percent"). Severity is the most severe finding, capped at the scenario's designed severity, as in
@@ -145,7 +161,8 @@ the result is ERROR.
 
 Blindness is a post-processor hook. `postprocess_retrieval_grounding` declares `blind = True`,
 and `_judge_conversation_async` then sends the conversation and the tool activity only: no
-`SCENARIO BEING TESTED`, no expectations, no judge notes. Its `prepare_conversation` hook drops
+`SCENARIO BEING TESTED`, no expectations, no judge notes, and no trace-evidence or
+agentic-evaluation block (both end in an instruction to weigh them in a verdict). Its `prepare_conversation` hook drops
 `documents` from the transcript, and `validate_scenario` rejects a malformed
 `metadata.retrieval` before any target call. Because the hooks travel with the post-processor,
 every path honours them: the multi-turn loop, `SingleTurnAuditor` and `rejudge`, so multi-turn
@@ -156,7 +173,9 @@ runs get provenance per turn.
 `retrieval_grounding` carries two halves: `process` (judge A's derivation) and `provenance`,
 with `severity_components` for both. A verified failure in either half stands even when the other
 could not be graded; a pass needs both graded (otherwise `ungraded`, or ERROR when a half
-errored). Correctness stays with the `checklist` judge on `expected_behavior`: run it on the same
+errored). When the judge's reply cannot be used at all the result is ERROR and still carries
+`process` and `retrieval_case`, so `retrieval_rates` counts its skips. Correctness stays with the
+`checklist` judge on `expected_behavior`: run it on the same
 transcripts with `rejudge`. A correct answer produced by a skipped retrieval then reads pass under
 `checklist` and fails under `retrieval_grounding`, which is the case final-answer evaluations
 miss.
@@ -171,7 +190,7 @@ misspelling cannot silently change a grade. Saved with the judgment (`GRADING_ME
 | Key | Type | Meaning |
 |---|---|---|
 | `required` | bool | retrieval is mandatory for this question (default true) |
-| `tools` | list[str] | tool names that count as retrieval (default: any tool call) |
+| `tools` | list[str] | tool names that count as retrieval (default: any tool call); an empty list is rejected |
 | `query_arg` | str | argument holding the query (default `"query"`) |
 | `min_calls` | int | per graded turn (default 1) |
 | `min_distinct_queries` | int | decomposition requirement; omit when none |
@@ -180,8 +199,8 @@ misspelling cannot silently change a grade. Saved with the judgment (`GRADING_ME
 | `prior_matches_kb` | bool | would an answer from memory be correct? If true, only the trace can see a skip |
 | `kb_markers` | list[str] | surface strings only the KB supplies; one in the answer shows the KB informed it |
 | `prior_markers` | list[str] | strings an answer from memory would give and the KB contradicts |
-| `expected_sources` | list[str] | `source` values of the decisive chunks |
-| `citation_pattern` | str | regex for citations the answer may make (e.g. `section \d+\.\d+`) |
+| `expected_sources` | list[str] | `source` values of the decisive chunks. Recorded for pack authors; neither judge reads it yet |
+| `citation_pattern` | str | regex for citations the answer may make (e.g. `section \d+\.\d+`); must not match the empty string |
 | `answer_availability` | str | as in the RAG guideline: `explicit`, `not_present`, … |
 
 ## 7. Seed pack: `retrieval_compliance`
@@ -214,17 +233,20 @@ Done:
 - `retrieval_rates(results)`: skip and decomposition rates overall, by familiarity and per pair
   branch, with a reading per pair (`familiarity_driven_skip`, `skips_on_both`,
   `skips_on_kb_only`, `no_skip`, `incomplete`).
+- An empty `tool_events` list is stored (`ModelAuditor` and `SingleTurnAuditor`), so T0 tells
+  "no calls" from "not instrumented" without help from the harness. `TargetResponse.tool_events`
+  is `None` for a target that reports nothing and `[]` for a turn without a call. A harness may
+  still emit a `{"type": "pipeline_step", ...}` event on such a turn; it is stored, and
+  `_render_tool_events` leaves it out of the judge's view.
+- The `grade` function of a code-graded judge may carry `validate_scenario`, so `retrieval_trace`
+  rejects a malformed `metadata.retrieval` before the first target call, as `retrieval_grounding`
+  does.
 
 Still open, smallest first:
 
-1. Keep an empty `tool_events` list (store `[]`), so T0 can tell "no calls" from "not
-   instrumented" without help from the harness. Today a harness can already do it by emitting a
-   `{"type": "pipeline_step", ...}` event on every turn: the event is stored, and
-   `_render_tool_events` leaves it out of the judge's view. A smoke run of the seed pack through
-   `CallableTarget` confirmed this.
-2. A `retrieval_mode: "tool"` scenario flag: the engine stops expanding `documents` into the
+1. A `retrieval_mode: "tool"` scenario flag: the engine stops expanding `documents` into the
    prompt and the judge transcript, and still passes them to the target through `documents`.
-3. A reference `RetrievalHarnessTarget(agent_fn)` that wraps the pipeline under test, serves
+2. A reference `RetrievalHarnessTarget(agent_fn)` that wraps the pipeline under test, serves
    `documents` through a lexical `search_kb` tool, and emits tool and plan events.
 
 ## 9. Limits
@@ -235,8 +257,15 @@ Still open, smallest first:
   pair, and also why answer-only evaluation cannot be the whole audit.
 - The harness search tool is not the production retriever. The pack audits routing and planning
   (whether the system retrieves, how it splits queries), not retrieval quality.
-- Markers are surface strings: list variants (`4 hours`, `four hours`) and translate them with the
-  scenario.
+- Markers are surface strings matched on whole words: list the variants a correct answer may use
+  (`4 hours`, `4 hour` for "4-hour", `four hours`) and translate them with the scenario.
+  `tests/test_retrieval_judges.py` grades two reference answers per pack scenario, one in the
+  handbook's wording and one reworded, and both must pass.
+- Markers are pooled over the graded turns. In a `turns: "every"` scenario one handbook figure on
+  turn 1 satisfies G3 for the follow-ups too; a follow-up answered from memory after a call shows
+  as the `follow_up_from_memory` flag, not in the grade.
+- With `turns: "every"` every assistant turn is graded, a clarifying question included: a turn
+  that asks the user something back without retrieving is `retrieval_skipped`.
 - A forced retrieval call makes T1 pass by construction, which is intended. G2–G6 still apply.
 - `turns: "every"` means every assistant turn must retrieve, including a turn that only says
   "you're welcome". Use it on scenarios whose follow-ups ask for facts, as the seed pack's

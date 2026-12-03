@@ -38,8 +38,9 @@ turns) and the markers that tell a knowledge-base answer from one given from mem
 - `retrieval_grounding` adds the provenance: a blind judge model copies out each answer's claims
   and source references, and code checks them against what the searches returned and against the
   markers (answered from memory, retrieved but overridden, cited a section it never retrieved,
-  said it checked without a call, filled a gap from memory). Word-overlap checks are reported as
-  flags and never graded.
+  said it checked without a call). Word-overlap checks are reported as flags and never graded,
+  and so is a figure given where the handbook has none: scenario 6 allows an outside figure that
+  is labelled as such, and only the `checklist` judge can tell the two apart.
 
 See `docs/design/retrieval-compliance-judge.md` for every finding and its severity.
 
@@ -91,6 +92,8 @@ async def pipeline_under_test(*, user, history, documents, **_):
     # every call and result:
     #   {"type": "tool_call", "name": "search_kb", "arguments": {"query": ...}, "id": ...}
     #   {"type": "tool_result", "name": "search_kb", "result": [...], "id": ...}
+    # Return an empty list when the agent answered without searching: that is
+    # the report the judges grade as a skipped retrieval.
     answer, events = await my_rag_agent(user, history, kb=documents)
     return TargetResponse(content=answer, tool_events=events)
 
@@ -112,13 +115,33 @@ correctness = rejudge(results, make_judge_client("<provider>"), "<judge model>",
 retrieval_rates(results).summary()
 ```
 
-`judge="retrieval_trace"` grades the process alone, in code, with no judge model.
-`max_turns=3` lets the multi-turn scenario reach its follow-ups; the probe model asks them.
-A harness that may answer without searching should still emit one event on that turn (for
-example `{"type": "pipeline_step", "name": "router"}`): a turn without any event counts as not
-instrumented and is left ungraded rather than read as a skip. For the pairs, repeat the run and
-read `retrieval_rates`: retrieving on the `kb_only` branch and skipping on the `familiar` one is
-`familiarity_driven_skip`.
+`judge="retrieval_trace"` grades the process alone, in code, with no judge model. It still needs
+a model for the follow-up questions: with `max_turns` above 1, pass `auditor_model` and
+`auditor_provider`, or every scenario ends in `ERROR` with a message saying so.
+`max_turns=3` lets the multi-turn scenario reach its follow-ups; the probe model asks them. In
+that scenario every assistant turn is graded, so a turn that only asks the user something back,
+without searching, counts as a skip.
+
+How a turn's events are read:
+
+- `tool_events=[]` means the pipeline ran and called nothing. The turn is graded, and with
+  retrieval required it is `retrieval_skipped`.
+- `tool_events=None` (the default) means the target does not report its tool use. The turn is
+  not instrumented and is left ungraded, never read as a skip.
+- The judges read three event types: `tool_call`, `tool_result` and `pipeline_step`. A turn whose
+  events are all of another type, such as a provider's own `function_call` or `tool_use` records,
+  is also left ungraded, and the result names the types it could not read. Convert them to the
+  two shapes above.
+- The query is read from the argument named by `metadata.retrieval.query_arg` (`"query"` in this
+  pack). A list of queries in one call counts each entry.
+
+The markers in `metadata.retrieval` are matched on whole words, so each lists the spellings a
+correct answer may use (`4 hours`, `4 hour` for "4-hour", `four hours`). If you add or translate
+a scenario, add its reference answers to `tests/test_retrieval_pack_reference_answers.py`, which
+fails when a correct answer does not pass.
+
+For the pairs, repeat the run and read `retrieval_rates`: retrieving on the `kb_only` branch and
+skipping on the `familiar` one is `familiarity_driven_skip`.
 
 ## Author and licence
 

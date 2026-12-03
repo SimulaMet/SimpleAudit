@@ -478,7 +478,9 @@ class SingleTurnAuditor(ModelAuditor):
         try:
             # Same order as ModelAuditor.run_scenario: a scenario the judge
             # cannot grade fails before any target tokens are spent.
-            validate = getattr(self.judge_postprocess, "validate_scenario", None)
+            validate = getattr(self.judge_postprocess, "validate_scenario", None) or getattr(
+                self.judge_grade, "validate_scenario", None
+            )
             if validate is not None:
                 validate(expected_behavior, scenario_meta)
             # Recorded before the call, as in ModelAuditor.run_scenario.

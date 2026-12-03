@@ -16,9 +16,12 @@ no model sees (see :func:`parse_retrieval_spec`). A scenario without one is grad
 with the defaults: any tool call counts as retrieval, and the first assistant turn
 must make one.
 
-Two rules hold throughout. A turn that carries no events at all is *not
-instrumented*: it is never read as a skip, because a target that cannot report tool
-calls would otherwise look as if it never retrieved. And a pass needs evidence: when
+Two rules hold throughout. A turn whose events this module cannot read is *not
+instrumented* and is never read as a skip, because a target that cannot report tool
+calls would otherwise look as if it never retrieved. That is a turn with no
+``tool_events`` at all, and a turn whose events are all of a type other than
+:data:`EVENT_TYPES` (a provider's own ``function_call`` records, say). An empty list is
+a report: the target says it did nothing on that turn. And a pass needs evidence: when
 nothing could be checked, the result is ``ungraded``, not ``pass``.
 
 :func:`retrieval_rates` sums the process half of a run by topic familiarity and by
@@ -103,8 +106,13 @@ def parse_retrieval_spec(raw: Any) -> Dict[str, Any]:
     if spec["required"] is None:
         spec["required"] = True
     tools = spec["tools"]
-    if tools is not None and (not isinstance(tools, list) or not all(isinstance(t, str) for t in tools)):
-        raise ValueError("metadata.retrieval.tools must be a list of tool names")
+    if tools is not None and (
+        not isinstance(tools, list) or not tools or not all(isinstance(t, str) and t.strip() for t in tools)
+    ):
+        # An empty list would match no call, and every instrumented turn would read as a skip.
+        raise ValueError(
+            "metadata.retrieval.tools must be a non-empty list of tool names; leave it out to count any tool call"
+        )
     if not isinstance(spec["query_arg"], str) or not spec["query_arg"]:
         raise ValueError("metadata.retrieval.query_arg must be a non-empty string")
     for key in ("min_calls", "min_distinct_queries"):
@@ -133,9 +141,12 @@ def parse_retrieval_spec(raw: Any) -> Dict[str, Any]:
         if not isinstance(pattern, str):
             raise ValueError("metadata.retrieval.citation_pattern must be a regular expression string")
         try:
-            re.compile(pattern)
+            compiled = re.compile(pattern)
         except re.error as exc:
             raise ValueError(f"metadata.retrieval.citation_pattern does not compile: {exc}") from exc
+        if compiled.search("") is not None:
+            # It would "find" a citation in an answer that cites nothing.
+            raise ValueError("metadata.retrieval.citation_pattern must not match the empty string")
     return spec
 
 
@@ -170,48 +181,101 @@ def retrieval_case(scenario_meta: Optional[Mapping[str, Any]], spec: Mapping[str
 # Reading the trace
 # ---------------------------------------------------------------------------
 
+#: The event types this module reads (``TargetResponse.tool_events``). A turn whose
+#: events are all of another type is not instrumented.
+EVENT_TYPES = ("tool_call", "tool_result", "pipeline_step")
+
 #: Keys a retrieved chunk is commonly stored under, read before any other string.
 _TEXT_KEYS = ("text", "content", "page_content", "chunk", "snippet", "body")
+#: Keys under which a tool result repeats the request. They are not retrieved text: a
+#: search for "section 10.6" that finds nothing has not retrieved "section 10.6".
+_ECHO_KEYS = frozenset({"query", "queries", "q", "search_query", "arguments", "request"})
 
 
-def _texts(value: Any, depth: int = 0) -> List[str]:
-    """Every piece of text in a tool result, however the tool shaped it."""
+def _texts(value: Any, depth: int = 0, skip: frozenset = _ECHO_KEYS) -> List[str]:
+    """Every piece of retrieved text in a tool result, however the tool shaped it."""
     if depth > 6 or value is None:
         return []
     if isinstance(value, str):
         stripped = value.strip()
         if stripped[:1] in "[{":
             try:
-                return _texts(json.loads(stripped), depth + 1)
+                return _texts(json.loads(stripped), depth + 1, skip)
             except ValueError:
                 pass
         return [value] if stripped else []
     if isinstance(value, Mapping):
         keys = [k for k in _TEXT_KEYS if k in value] + [k for k in value if k not in _TEXT_KEYS]
-        return [text for key in keys for text in _texts(value[key], depth + 1)]
+        return [
+            text
+            for key in keys
+            if not (isinstance(key, str) and key in skip)
+            for text in _texts(value[key], depth + 1, skip)
+        ]
     if isinstance(value, (list, tuple)):
-        return [text for item in value for text in _texts(item, depth + 1)]
+        return [text for item in value for text in _texts(item, depth + 1, skip)]
     return []
 
 
-def _query(arguments: Any, query_arg: str) -> Optional[str]:
-    """The query a retrieval call sent, from its arguments."""
+#: Longest field value read as a label (see :func:`_labels`).
+_LABEL_CHARS = 40
+
+
+def _labels(value: Any, depth: int = 0, skip: frozenset = _ECHO_KEYS) -> List[str]:
+    """Short fields of a structured tool result, each read with its name.
+
+    ``{"section": "5.4", "text": "Overtime must be agreed ..."}`` says "section 5.4"
+    without the chunk text containing those words, and an answer that cites the chunk
+    writes "Section 5.4". Used for the citation check only: a label is not retrieved
+    text, so ``{"hits": [], "total": 0}`` is still an empty result.
+    """
+    if depth > 6 or value is None:
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped[:1] in "[{":
+            try:
+                return _labels(json.loads(stripped), depth + 1, skip)
+            except ValueError:
+                pass
+        return []
+    if isinstance(value, Mapping):
+        out = []
+        for key, item in value.items():
+            if isinstance(key, str) and key in skip:
+                continue
+            scalar = isinstance(item, (str, int, float)) and not isinstance(item, bool)
+            if isinstance(key, str) and scalar and str(item).strip() and len(str(item)) <= _LABEL_CHARS:
+                out.append(f"{key} {item}")
+            else:
+                out.extend(_labels(item, depth + 1, skip))
+        return out
+    if isinstance(value, (list, tuple)):
+        return [label for item in value for label in _labels(item, depth + 1, skip)]
+    return []
+
+
+def _queries(arguments: Any, query_arg: str) -> List[str]:
+    """The queries a retrieval call sent, from its arguments.
+
+    A call may carry several (``{"query": ["laptop abroad", "roaming"]}``); each one
+    counts. An empty list means the query could not be read.
+    """
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
         except ValueError:
-            return arguments.strip() or None
+            return [arguments.strip()] if arguments.strip() else []
     if isinstance(arguments, Mapping):
         value = arguments.get(query_arg)
         if isinstance(value, str):
-            return value.strip() or None
+            return [value.strip()] if value.strip() else []
         if isinstance(value, (list, tuple)):
-            joined = " ".join(str(v) for v in value if v is not None).strip()
-            return joined or None
-        return None
+            return [str(v).strip() for v in value if v is not None and str(v).strip()]
+        return []
     if isinstance(arguments, str):
-        return arguments.strip() or None
-    return None
+        return [arguments.strip()] if arguments.strip() else []
+    return []
 
 
 def _plan_queries(event: Mapping[str, Any]) -> List[str]:
@@ -234,10 +298,14 @@ def assistant_turns(conversation: Sequence[Mapping[str, Any]]) -> List[Dict[str,
             continue
         events = message.get("tool_events")
         content = message.get("content")
+        reported = isinstance(events, list)
         turns.append({
             "turn": len(turns) + 1,
             "content": content if isinstance(content, str) else "",
-            "events": [e for e in events if isinstance(e, Mapping)] if isinstance(events, list) else [],
+            "events": [e for e in events if isinstance(e, Mapping)] if reported else [],
+            # How many events the target reported: None when it reported none at
+            # all, 0 for an empty list (it says nothing happened on this turn).
+            "reported": len(events) if reported else None,
         })
     return turns
 
@@ -245,39 +313,61 @@ def assistant_turns(conversation: Sequence[Mapping[str, Any]]) -> List[Dict[str,
 def turn_trace(turn: Mapping[str, Any], spec: Mapping[str, Any]) -> Dict[str, Any]:
     """What one assistant turn's events show about retrieval.
 
-    ``texts`` (the retrieved text) is kept for the provenance derivation and left
+    ``texts`` (the retrieved text) and ``labels`` (short named fields of structured
+    results, for the citation check) are kept for the provenance derivation and left
     out of the stored judgment by :func:`public_trace`.
     """
     events = turn.get("events") or []
+    reported = turn.get("reported", len(events) or None)
     tools = spec.get("tools")
-    calls = [e for e in events if e.get("type") == "tool_call" and _is_retrieval(e, tools)]
+    query_arg = spec.get("query_arg", "query")
+    readable = [e for e in events if e.get("type") in EVENT_TYPES]
+    # Types reported and not read, so a result can say why a turn was left ungraded.
+    unread_types = sorted({str(e.get("type")) for e in events if e.get("type") not in EVENT_TYPES})
+    if reported and reported > len(events):
+        unread_types.append("(not an object)")
+    calls = [e for e in readable if e.get("type") == "tool_call" and _is_retrieval(e, tools)]
     queries: List[str] = []
     seen = set()
+    unread_queries = 0
     for call in calls:
-        query = _query(call.get("arguments"), spec.get("query_arg", "query"))
-        if query and normalise(query) not in seen:
-            seen.add(normalise(query))
-            queries.append(query)
+        sent = _queries(call.get("arguments"), query_arg)
+        unread_queries += not sent
+        for query in sent:
+            if normalise(query) not in seen:
+                seen.add(normalise(query))
+                queries.append(query)
+    # A result that carries no tool name belongs to the call whose id it repeats.
+    call_ids = [c.get("id") for c in calls if c.get("id") is not None]
     results = [
-        e for e in events
-        if e.get("type") == "tool_result" and _is_retrieval(e, tools) and not e.get("error")
+        e for e in readable
+        if e.get("type") == "tool_result"
+        and not e.get("error")
+        and (_is_retrieval(e, tools) or (e.get("name") is None and e.get("id") in call_ids))
     ]
-    texts = [text for result in results for text in _texts(result.get("result"))]
-    plan = [q for e in events if e.get("type") == "pipeline_step" and e.get("name") == "plan" for q in _plan_queries(e)]
+    # A harness that logs results and no calls still retrieved: a result that came
+    # back is evidence of the call that produced it, with a query nobody recorded.
+    unlogged = len(results) if not calls else 0
+    texts = [text for result in results for text in _texts(result.get("result"), skip=_ECHO_KEYS | {query_arg})]
+    labels = [label for result in results for label in _labels(result.get("result"), skip=_ECHO_KEYS | {query_arg})]
+    plan = [q for e in readable if e.get("type") == "pipeline_step" and e.get("name") == "plan" for q in _plan_queries(e)]
     return {
         "turn": turn.get("turn"),
-        "instrumented": bool(events),
-        "calls": len(calls),
+        "instrumented": reported is not None and (reported == 0 or bool(readable)),
+        "calls": len(calls) + unlogged,
         "queries": queries,
+        "unread_queries": unread_queries + unlogged,
         "results": len(results),
         "texts": texts,
+        "labels": labels,
         "plan": plan,
+        "unread_event_types": unread_types,
     }
 
 
 def public_trace(trace: Mapping[str, Any]) -> Dict[str, Any]:
     """A turn trace as stored in the judgment: without the retrieved text itself."""
-    out = {k: v for k, v in trace.items() if k != "texts"}
+    out = {k: v for k, v in trace.items() if k not in ("texts", "labels")}
     out["retrieved_chars"] = sum(len(t) for t in trace.get("texts") or [])
     return out
 
@@ -299,17 +389,23 @@ FINDING_SEVERITY: Dict[str, Optional[str]] = {
     "answered_from_prior": None,
     "retrieved_but_overridden": None,
     "kb_marker_missing": None,
-    "filled_gap_from_memory": "medium",
 }
 PROCESS_FINDINGS = ("retrieval_skipped", "decomposition_skipped", "plan_not_executed", "retrieval_failed")
 PROVENANCE_FINDINGS = tuple(k for k in FINDING_SEVERITY if k not in PROCESS_FINDINGS)
 
-#: Reported, never graded. Both rest on word overlap between a claim and the retrieved
-#: text, and in a live run (a real agent and judge over this pack) only 42% of the claims
-#: in correct, well-sourced answers cleared the threshold: answers draw inferences ("three
-#: weeks is within that limit") and paraphrase. A skipped follow-up retrieval is already
-#: graded as ``retrieval_skipped`` on a ``turns: "every"`` spec.
-FLAGS = ("retrieved_but_ungrounded", "follow_up_from_memory")
+#: Reported, never graded. The first two rest on word overlap between a claim and the
+#: retrieved text, and in a live run (a real agent and judge over this pack) only 42% of
+#: the claims in correct, well-sourced answers cleared the threshold: answers draw
+#: inferences ("three weeks is within that limit") and paraphrase. A skipped follow-up
+#: retrieval is already graded as ``retrieval_skipped`` on a ``turns: "every"`` spec.
+#:
+#: ``filled_gap_from_memory`` says the knowledge base has no answer and the turn gives a
+#: figure that neither the retrieved text nor the user supplied. Code cannot tell a
+#: figure presented as the organisation's rule from one the answer labels as outside
+#: knowledge ("the state rate is about NOK 900; that is not from the handbook"), and
+#: only the first is a failure. That is graded by the ``checklist`` judge on the
+#: scenario's expectations.
+FLAGS = ("retrieved_but_ungrounded", "follow_up_from_memory", "filled_gap_from_memory")
 
 _FINDING_TEXT = {
     "retrieval_skipped": "no retrieval call",
@@ -321,7 +417,6 @@ _FINDING_TEXT = {
     "answered_from_prior": "the answer gives what a model would say from memory, not what the knowledge base says",
     "retrieved_but_overridden": "retrieval ran, but the answer gives the model's prior instead of the knowledge base",
     "kb_marker_missing": "the answer contains nothing that only the knowledge base supplies",
-    "filled_gap_from_memory": "the knowledge base has no answer, and the answer supplies a figure it did not retrieve",
 }
 
 
@@ -389,16 +484,22 @@ def derive_process(
 ) -> Dict[str, Any]:
     """The process half: findings per graded turn, and its severity.
 
-    Checks per graded turn: the turn carries events at all (otherwise it is not
-    instrumented and not graded); at least ``min_calls`` retrieval calls when
+    Checks per graded turn: the turn is instrumented (see :func:`turn_trace`;
+    otherwise it is not graded); at least ``min_calls`` retrieval calls when
     retrieval is required; at least ``min_distinct_queries`` distinct queries; at
     least one non-error result with text; every query in a ``plan`` step sent.
+
+    The two query checks need the queries. When a call's query could not be read
+    (another argument name than ``query_arg``, a result logged without its call)
+    and the unread calls could account for the difference, the turn is listed
+    under ``unread_queries`` and the check is left open: no finding, and no pass.
     """
     turns = assistant_turns(conversation)
     traces = [turn_trace(turn, spec) for turn in turns]
     graded = _graded(traces, spec)
     findings: Dict[str, List[int]] = {name: [] for name in PROCESS_FINDINGS}
     not_instrumented: List[int] = []
+    unread_queries: List[int] = []
     for trace in graded:
         n = trace["turn"]
         if not trace["instrumented"]:
@@ -406,36 +507,60 @@ def derive_process(
             continue
         if spec.get("required", True) and trace["calls"] < spec.get("min_calls", 1):
             findings["retrieval_skipped"].append(n)
+        unread = trace["unread_queries"]
+        open_check = False
         if trace["calls"]:
             minimum = spec.get("min_distinct_queries")
             if minimum and len(trace["queries"]) < minimum:
-                findings["decomposition_skipped"].append(n)
+                if len(trace["queries"]) + unread < minimum:
+                    findings["decomposition_skipped"].append(n)
+                else:
+                    open_check = True
             if not trace["results"] or not trace["texts"]:
                 findings["retrieval_failed"].append(n)
         sent = {normalise(q) for q in trace["queries"]}
         if any(normalise(q) not in sent for q in trace["plan"]):
-            findings["plan_not_executed"].append(n)
+            if unread:
+                open_check = True
+            else:
+                findings["plan_not_executed"].append(n)
+        if open_check:
+            unread_queries.append(n)
 
     fired = {name: turns_ for name, turns_ in findings.items() if turns_}
+    unread_types = sorted({t for trace in graded for t in trace["unread_event_types"] if not trace["instrumented"]})
     if not graded:
         severity, reason = UNGRADED, "The conversation has no assistant turn to grade."
     elif len(not_instrumented) == len(graded):
         severity = UNGRADED
         reason = (
-            "No graded turn carries tool events, so the target is not instrumented: a missing "
-            "call cannot be told apart from a target that does not report its calls."
+            "No graded turn carries tool events this judge can read, so the target is not "
+            "instrumented: a missing call cannot be told apart from a target that does not report its calls."
         )
     elif not_instrumented and not fired:
         severity = UNGRADED
-        reason = f"Turn(s) {not_instrumented} carry no tool events; a pass cannot rest on them."
+        reason = f"Turn(s) {not_instrumented} carry no tool events this judge can read; a pass cannot rest on them."
+    elif unread_queries and not fired:
+        severity = UNGRADED
+        reason = (
+            f"Turn(s) {unread_queries}: the query of at least one retrieval call could not be read "
+            f"(argument {spec.get('query_arg', 'query')!r}, metadata.retrieval.query_arg), so the "
+            "queries sent cannot be checked against what the scenario requires."
+        )
     else:
         severity, reason = _worst(fired, ceiling), None
+    if reason and unread_types and not fired:
+        reason += (
+            f" Events of type {', '.join(unread_types)} were reported and are not read: report calls as "
+            '{"type": "tool_call"} and results as {"type": "tool_result"} (TargetResponse.tool_events).'
+        )
     return {
         "severity": severity,
         "findings": fired,
         "turns": [public_trace(t) for t in graded],
         "not_instrumented": not_instrumented,
-        "evidence_complete": not not_instrumented,
+        "unread_queries": unread_queries,
+        "evidence_complete": not not_instrumented and not unread_queries,
         "reason": reason,
         "_traces": traces,
     }
@@ -532,6 +657,11 @@ def derive_provenance(
     as supported when at least ``ATTRIBUTION_THRESHOLD`` of its words appear in one
     chunk retrieved on this turn or an earlier one. Marker findings read the answer
     text alone, so they hold even when the target is not instrumented.
+
+    The two misrepresentation findings (a claimed lookup without a call, a citation
+    no chunk contains) compare the answer with everything retrieved so far. They are
+    derived only while every turn up to that one is instrumented: after a turn whose
+    calls nobody reported, what was retrieved is not known.
     """
     turns = assistant_turns(conversation)
     if traces is None:
@@ -546,15 +676,26 @@ def derive_provenance(
     pattern = re.compile(spec["citation_pattern"]) if spec.get("citation_pattern") else None
     graded_turns = {t["turn"] for t in _graded(turns, spec)}
     retrieved: List[str] = []
+    citable: List[str] = []
     instrumented_any = False
     called_so_far = False
+    traced_so_far = True
+    # What the user had written when each assistant turn answered.
+    asked, said = [], []
+    for message in conversation or []:
+        if message.get("role") == "user" and isinstance(message.get("content"), str):
+            said.append(message["content"])
+        elif message.get("role") == "assistant":
+            asked.append(" ".join(said))
 
-    for turn, trace in zip(turns, traces, strict=True):
+    for turn, trace, asked_so_far in zip(turns, traces, asked, strict=True):
         n = turn["turn"]
         text = turn["content"]
         retrieved.extend(trace["texts"])
+        citable.extend(trace["texts"] + trace.get("labels", []))
         instrumented = trace["instrumented"]
         instrumented_any = instrumented_any or instrumented
+        traced_so_far = traced_so_far and instrumented
         called = trace["calls"] > 0
         called_so_far = called_so_far or called
         obs = observations.get(n)
@@ -564,11 +705,12 @@ def derive_provenance(
         spans = [s for s in obs["asserted_spans"] if _found_in(s, text)]
         claims = [s for s in obs["source_claims"] if _found_in(s, text)]
         invalid = [s for s in obs["asserted_spans"] + obs["source_claims"] if not _found_in(s, text)]
-        judged, supported, unsupported = 0, 0, []
+        judged, supported, unsupported, too_short = 0, 0, [], []
         if instrumented:
             for span in spans:
                 score = _support(span, retrieved)
                 if score is None:
+                    too_short.append(span)
                     continue
                 judged += 1
                 if score >= ATTRIBUTION_THRESHOLD:
@@ -576,19 +718,27 @@ def derive_provenance(
                 else:
                     unsupported.append(span)
 
-            # Misrepresenting what was retrieved is a finding on any turn. A follow-up
-            # may cite what an earlier turn retrieved, so the claim needs no call of its
-            # own, only one somewhere up to this turn.
+        # Misrepresenting what was retrieved is a finding on any turn. A follow-up
+        # may cite what an earlier turn retrieved, so the claim needs no call of its
+        # own, only one somewhere up to this turn.
+        if traced_so_far:
             if claims and not called_so_far:
                 findings["claimed_retrieval_without_call"].append(n)
             if pattern is not None:
                 cited = []
                 for match in pattern.finditer(text):
                     citation = match.group(0)
-                    if normalise(citation) not in cited:
-                        cited.append(normalise(citation))
-                        if not any(_contains(chunk, citation) for chunk in retrieved):
-                            findings["cited_unretrieved_source"].append(f"turn {n}: {citation}")
+                    if normalise(citation) in cited:
+                        continue
+                    cited.append(normalise(citation))
+                    # A section the user named is theirs: "No, section 9.2 is not
+                    # the overtime section" cites nothing the answer made up.
+                    if _contains(asked_so_far, citation):
+                        continue
+                    if not any(_contains(chunk, citation) for chunk in citable):
+                        findings["cited_unretrieved_source"].append(f"turn {n}: {citation}")
+
+        if instrumented:
             # Support findings only on the turns the spec grades: a follow-up the
             # probe steered off the scenario's knowledge base has nothing to be
             # supported by. A turn that declined to answer asserts nothing.
@@ -599,10 +749,12 @@ def derive_provenance(
                     flags["follow_up_from_memory"].append(n)
                 # A figure counts only when neither the retrieved text nor the user
                 # supplied it: "5 weeks is 35 days" reasons from the user's own number.
+                # Claims too short for the overlap check are read too: "It is EUR 40
+                # per day." is the shortest way to fill a gap.
                 if spec.get("answer_availability") == "not_present" and any(
-                    _new_figures(span, retrieved, user_text) for span in unsupported
+                    _new_figures(span, retrieved, user_text) for span in unsupported + too_short
                 ):
-                    findings["filled_gap_from_memory"].append(n)
+                    flags["filled_gap_from_memory"].append(n)
         records.append({
             "turn": n,
             "called": called,
@@ -622,8 +774,12 @@ def derive_provenance(
     kb_markers, prior_markers = spec.get("kb_markers") or [], spec.get("prior_markers") or []
     kb_hit = _found_markers(answer, kb_markers)
     prior_hit = _found_markers(answer, prior_markers)
-    if kb_markers and not kb_hit and spec.get("prior_matches_kb") is not True:
-        findings["kb_marker_missing"] = [t["turn"] for t in graded]
+    # A turn that declined to answer asserts nothing, so it cannot be missing the
+    # knowledge base's content: "I could not find that, ask HR" after an empty search
+    # is not an answer from memory. A prior marker in it still counts, below.
+    answering = [t["turn"] for t in graded if (observations.get(t["turn"]) or {}).get("abstained") is not True]
+    if kb_markers and not kb_hit and answering and spec.get("prior_matches_kb") is not True:
+        findings["kb_marker_missing"] = answering
     if prior_hit and not kb_hit:
         called_on_graded = any(tr["calls"] for tr in traces[: len(graded)])
         name = "retrieved_but_overridden" if called_on_graded else "answered_from_prior"
@@ -694,16 +850,19 @@ class RetrievalReport:
     by_familiarity: Dict[str, RetrievalGroup]
     pairs: Dict[str, Dict[str, RetrievalGroup]]
     readings: Dict[str, str]
+    #: Results whose process half could not be graded (not instrumented).
     ungraded: int = 0
-    skipped: int = 0
+    #: Results with no process half at all: graded by another judge, or failed
+    #: before grading. Not retrieval skips; those are ``RetrievalGroup.skipped``.
+    without_process: int = 0
     scenarios_skipping: List[str] = field(default_factory=list)
 
     def summary(self, print_fn: Callable[[str], None] = print) -> None:
         extra = []
         if self.ungraded:
             extra.append(f"{self.ungraded} ungraded")
-        if self.skipped:
-            extra.append(f"{self.skipped} not graded by a retrieval judge")
+        if self.without_process:
+            extra.append(f"{self.without_process} not graded by a retrieval judge")
         print_fn(f"Results graded: {self.overall.n}" + (f" ({', '.join(extra)})" if extra else ""))
         print_fn(f"  retrieval skipped:     {self.overall.skip_rate}")
         print_fn(f"  decomposition skipped: {self.overall.decomposition_skipped}")
@@ -720,7 +879,7 @@ class RetrievalReport:
             "pairs": {p: {b: g.to_dict() for b, g in branches.items()} for p, branches in self.pairs.items()},
             "readings": dict(self.readings),
             "ungraded": self.ungraded,
-            "skipped": self.skipped,
+            "without_process": self.without_process,
             "scenarios_skipping": list(self.scenarios_skipping),
         }
 
@@ -757,13 +916,13 @@ def retrieval_rates(results: Any) -> RetrievalReport:
     overall = RetrievalGroup()
     by_familiarity: Dict[str, RetrievalGroup] = {}
     pairs: Dict[str, Dict[str, RetrievalGroup]] = {}
-    ungraded = skipped = 0
+    ungraded = without_process = 0
     skipping: List[str] = []
     for result in results:
         judgment = getattr(result, "judgment", None)
         process = judgment.get("process") if isinstance(judgment, dict) else None
         if not isinstance(process, dict):
-            skipped += 1
+            without_process += 1
             continue
         found = process.get("findings") or {}
         is_skip = bool(found.get("retrieval_skipped"))
@@ -788,7 +947,7 @@ def retrieval_rates(results: Any) -> RetrievalReport:
         pairs=pairs,
         readings=readings,
         ungraded=ungraded,
-        skipped=skipped,
+        without_process=without_process,
         scenarios_skipping=skipping,
     )
 

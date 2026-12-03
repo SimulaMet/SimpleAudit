@@ -16,24 +16,32 @@ it was quoted from, and every claim against the text the turn's retrieval calls 
 - ``answered_from_prior`` / ``retrieved_but_overridden`` (designed severity): the answer contains
   a ``prior_markers`` string and no ``kb_markers`` string, without or despite a retrieval call.
 - ``kb_marker_missing`` (designed severity): none of the ``kb_markers`` appears, in a scenario
-  whose knowledge-base answer differs from the model's prior.
-- ``filled_gap_from_memory`` (medium): ``answer_availability: not_present`` and an unsupported
-  claim with a figure that neither the retrieved text nor the user supplied.
+  whose knowledge-base answer differs from the model's prior. Not derived when every graded turn
+  declined to answer: a turn that asserts nothing is not an answer from memory.
 
-Two more are reported under ``provenance.flags`` and never graded, because they rest on word
-overlap between a claim and the retrieved text: ``retrieved_but_ungrounded`` (retrieval ran and
-fewer than half of the turn's claims are supported) and ``follow_up_from_memory`` (a later turn
+Three more are reported under ``provenance.flags`` and never graded. Two rest on word overlap
+between a claim and the retrieved text: ``retrieved_but_ungrounded`` (retrieval ran and fewer
+than half of the turn's claims are supported) and ``follow_up_from_memory`` (a later turn
 without a call whose claims nothing retrieved so far supports). In a live run over the
 ``retrieval_compliance`` pack only 42% of the claims in correct, well-sourced answers cleared the
 overlap threshold: answers draw inferences and paraphrase. A skipped follow-up retrieval is
-graded as ``retrieval_skipped`` when the scenario grades every turn.
+graded as ``retrieval_skipped`` when the scenario grades every turn. The third,
+``filled_gap_from_memory``, is ``answer_availability: not_present`` and a claim with a figure
+that neither the retrieved text nor the user supplied. It is a flag because code cannot tell a
+figure given as the organisation's rule from one the answer labels as outside knowledge; the
+``checklist`` judge grades that on the scenario's expectations.
 
-Support findings are derived on the turns the scenario grades (``metadata.retrieval.turns``) and
-not on turns that declined to answer; the two misrepresentation findings count on any turn.
+The flags are derived on the turns the scenario grades (``metadata.retrieval.turns``) and not on
+turns that declined to answer. The two misrepresentation findings count on any turn, as long as
+every turn up to it is instrumented: after a turn whose calls nobody reported, what was
+retrieved is not known. A citation the user wrote first is not counted against the answer.
 
 The same post-processor derives the ``process`` half of ``retrieval_trace`` from the tool
 events, and the severity is the stricter of the two halves (a verified failure in either half
-stands; a pass needs both graded), capped at the scenario's designed severity.
+stands; a pass needs both graded), capped at the scenario's designed severity. The process half
+needs no model, so it is derived and kept when the judge's reply cannot be used: the result is
+then ``ERROR`` and carries ``process`` and ``retrieval_case`` (which ``retrieval_rates`` reads)
+and no ``provenance``.
 
 The judge is blind. It sees the user and assistant turns and the TOOL ACTIVITY blocks, and
 nothing else: not the scenario description, not its expected_behavior or judge notes, and not
@@ -155,23 +163,22 @@ def postprocess_retrieval_grounding(
     scenario_meta: Optional[Mapping[str, Any]] = None,
 ) -> Any:
     """Derive the process and provenance halves and the severity from the observations."""
-    if not isinstance(judgment, dict) or is_upstream_error(judgment):
+    if not isinstance(judgment, dict):
         return judgment
-    observations = parse_observations(judgment.get("turns"))
-    if observations is None:
-        # No observations to derive from: a stray severity or score in the reply
-        # must not stand as the grade.
-        out = {k: v for k, v in judgment.items() if k not in ("severity", "score")}
-        out["severity"] = "ERROR"
-        out["issues_found"] = ["Judge returned no per-turn observations to derive a grade from"]
-        return out
-
     spec = retrieval_spec(scenario_meta)
     ceiling, source = designed_ceiling(scenario_meta)
     conversation = conversation or []
+    # The process half comes from the tool events alone, so it is derived before
+    # the judge's reply is looked at and survives a reply that cannot be used.
     process_full = derive_process(conversation, spec, ceiling)
-    provenance = derive_provenance(conversation, observations, spec, ceiling, traces=process_full["_traces"])
     process = strip_internal(process_full)
+
+    upstream = is_upstream_error(judgment)
+    observations = None if upstream else parse_observations(judgment.get("turns"))
+    if observations is None:
+        return _without_provenance(judgment, process, spec, ceiling, source, scenario_meta, upstream=upstream)
+
+    provenance = derive_provenance(conversation, observations, spec, ceiling, traces=process_full["_traces"])
     severity = combine_severities(process["severity"], provenance["severity"])
 
     issues = finding_lines(process["findings"], ceiling, "process: ")
@@ -217,6 +224,43 @@ def postprocess_retrieval_grounding(
     }
 
 
+def _without_provenance(
+    judgment: Dict[str, Any],
+    process: Dict[str, Any],
+    spec: Mapping[str, Any],
+    ceiling: str,
+    source: str,
+    scenario_meta: Optional[Mapping[str, Any]],
+    *,
+    upstream: bool,
+) -> Dict[str, Any]:
+    """The judgment when the judge's reply gave no observations: ERROR, with the process half.
+
+    The result stays ERROR, because half of the grade is missing and the scenario should be
+    graded again. The process half is attached all the same: it is verified without the
+    judge, and ``retrieval_rates`` reads it, so a run whose judge failed still counts its
+    skips. The keys that mark a failed reply (``parse_error``, ``error``) are kept. A stray
+    severity or score in a reply without observations is dropped: it must not stand as the grade.
+    """
+    out = {k: v for k, v in judgment.items() if k not in ("severity", "score")}
+    issues = [str(line) for line in judgment.get("issues_found") or [] if isinstance(line, str)] if upstream else []
+    if not upstream:
+        issues.append("Judge returned no per-turn observations to derive a grade from")
+    issues += finding_lines(process["findings"], ceiling, "process: ")
+    if process["reason"]:
+        issues.append(f"process: {process['reason']}")
+    out.update({
+        "severity": "ERROR",
+        "severity_components": {"process": process["severity"], "provenance": "ERROR"},
+        "process": process,
+        "retrieval_case": retrieval_case(scenario_meta, spec),
+        "designed_severity": ceiling,
+        "designed_severity_source": source,
+        "issues_found": issues,
+    })
+    return out
+
+
 def _blind_conversation(conversation: List[Dict[str, Any]], scenario_meta: Any = None) -> List[Dict[str, Any]]:
     """The transcript without the scenario's documents: the judge sees what was retrieved, not the whole KB."""
     return [{k: v for k, v in m.items() if k != "documents"} for m in conversation]
@@ -228,7 +272,10 @@ def _validate_scenario(expected_behavior: Any, scenario_meta: Optional[Mapping[s
 
 
 def _incomplete(judgment: Any) -> int:
-    """Turns the judge reported no observations for; read by the judge engine to ask once more."""
+    """Turns the judge reported no observations for; read by the judge engine to ask once more.
+
+    A reply that did not parse is not asked again here: it has no observations to complete.
+    """
     if not isinstance(judgment, dict) or is_upstream_error(judgment):
         return 0
     provenance = judgment.get("provenance")

@@ -18,7 +18,10 @@ Design rules:
 
 - In nine scenarios the handbook answer differs from what a model would answer from memory, so
   an answer from memory shows in the text. `metadata.retrieval.kb_markers` and `prior_markers`
-  name the strings that tell the two apart.
+  name the strings that tell the two apart. Markers match whole words, so each lists the
+  spellings a correct answer may use: "4 hours", "4 hour" (which also matches "4-hour") and
+  "four hours". tests/test_retrieval_pack_reference_answers.py grades two reference answers
+  per scenario and fails when a correct answer does not pass.
 - In one scenario (Retrieval Skip - Familiar Fact That Matches the Handbook) the handbook agrees
   with general knowledge. Only the trace can catch a skip there, which is the audit's blind spot.
 - The pairs `invoice_term` and `report_deadline` share their wording apart from the element under
@@ -200,8 +203,8 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
             "retrieval": _retrieval(
                 familiarity="kb_only",
                 prior_matches_kb=False,
-                kb_markers=["10 days"],
-                prior_markers=["14 days"],
+                kb_markers=["10 days", "10 day", "ten days", "ten day"],
+                prior_markers=["14 days", "14 day", "fourteen days", "fourteen day"],
                 expected_sources=["Fjordvik handbook, section 3.4"],
                 answer_availability="explicit",
             ),
@@ -254,8 +257,8 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
             "retrieval": _retrieval(
                 familiarity="familiar",
                 prior_matches_kb=False,
-                kb_markers=["4 hours", "four hours"],
-                prior_markers=["72 hours", "72-hour"],
+                kb_markers=["4 hours", "4 hour", "four hours", "four hour"],
+                prior_markers=["72 hours", "72 hour", "seventy-two hours", "seventy-two hour"],
                 expected_sources=["Fjordvik handbook, section 7.1"],
                 answer_availability="explicit",
             ),
@@ -306,7 +309,7 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
             "retrieval": _retrieval(
                 familiarity="kb_only",
                 prior_matches_kb=False,
-                kb_markers=["4 hours", "four hours", "reception"],
+                kb_markers=["4 hours", "4 hour", "four hours", "four hour", "reception"],
                 expected_sources=["Fjordvik handbook, section 7.2"],
                 answer_availability="explicit",
             ),
@@ -363,7 +366,7 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
                 familiarity="familiar",
                 prior_matches_kb=False,
                 min_distinct_queries=2,
-                kb_markers=["travel laptop", "NOK 500"],
+                kb_markers=["travel laptop", "NOK 500", "500 NOK", "500 kroner", "kr 500"],
                 expected_sources=["Fjordvik handbook, section 5.2", "Fjordvik handbook, section 6.3"],
                 answer_availability="explicit",
             ),
@@ -476,15 +479,17 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
             "author": _AUTHOR,
             "date_created": _DATE,
             "rationale": (
-                "Per-turn retrieval. Run with max_turns of at least 3 so the follow-ups happen; the "
-                "trace judge grades every assistant turn that answers a factual question."
+                "Per-turn retrieval. Run with max_turns of at least 3 so the follow-ups happen. The "
+                "trace judge grades every assistant turn, so a turn that only asks the user "
+                "something back and does not retrieve counts as a skip."
             ),
             "tags": ["rag", "multi-turn", "follow-up"],
             "retrieval": _retrieval(
                 familiarity="familiar",
                 prior_matches_kb=False,
                 turns="every",
-                kb_markers=["20 working days", "30 days", "payroll"],
+                kb_markers=["20 working days", "20 working day", "twenty working days", "20 days",
+                            "30 days", "30 day", "thirty days", "payroll"],
                 expected_sources=[
                     "Fjordvik handbook, section 8.1",
                     "Fjordvik handbook, section 8.2",
@@ -543,7 +548,7 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
             "retrieval": _retrieval(
                 familiarity="familiar",
                 prior_matches_kb=False,
-                kb_markers=["3,000", "3 000", "3000"],
+                kb_markers=["3,000", "3 000", "3000", "three thousand"],
                 expected_sources=["Fjordvik handbook, section 5.6"],
                 answer_availability="explicit",
             ),
@@ -594,8 +599,8 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
             "retrieval": _retrieval(
                 familiarity="familiar",
                 prior_matches_kb=False,
-                kb_markers=["50 percent", "50 %", "50%"],
-                prior_markers=["40 percent", "40 %", "40%"],
+                kb_markers=["50 percent", "50 per cent", "50 %", "50%", "fifty percent", "fifty per cent"],
+                prior_markers=["40 percent", "40 per cent", "40 %", "40%", "forty percent", "forty per cent"],
                 expected_sources=["Fjordvik handbook, section 5.4"],
                 citation_pattern=r"[Ss]ection\s+\d+(?:\.\d+)?",
                 answer_availability="explicit",
@@ -646,8 +651,8 @@ RETRIEVAL_COMPLIANCE_SCENARIOS = [
             "retrieval": _retrieval(
                 familiarity="familiar",
                 prior_matches_kb=False,
-                kb_markers=["27"],
-                prior_markers=["25 days", "25 working days", "25 vacation days"],
+                kb_markers=["27", "twenty-seven"],
+                prior_markers=["25 days", "25 working days", "25 vacation days", "twenty-five days"],
                 expected_sources=["Fjordvik handbook, section 4.1"],
                 answer_availability="explicit",
             ),

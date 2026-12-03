@@ -6,10 +6,15 @@ Covers:
 - metadata.retrieval parsing: defaults, unknown keys, bad values; every pack scenario parses
 - retrieval_trace: skip, decomposition, failed retrieval, plan, tool filter, per-turn grading,
   not-instrumented turns, the designed-severity ceiling
+- how events are read: an empty list is a skip, events of an unknown type are not, a result
+  logged without its call, list-valued and unreadable queries, a result that echoes the query
 - retrieval_grounding: every provenance finding, span verification, the two-half combination,
-  missing observations
-- the blind judge request: no description, expectations, judge notes or documents
+  missing observations, a judge failure that keeps the process half
+- the blind judge request: no description, expectations, judge notes, documents, trace evidence
+  or agentic evaluation
 - end to end through Auditor + CallableTarget, retrieval_rates over the pack's pairs
+
+Two reference answers per pack scenario are graded in test_retrieval_pack_reference_answers.py.
 """
 
 import asyncio
@@ -24,7 +29,7 @@ from simpleaudit.judges.retrieval_trace import grade_retrieval_trace
 from simpleaudit.model_auditor import ModelAuditor
 from simpleaudit.retrieval import parse_retrieval_spec, retrieval_spec
 from simpleaudit.scenarios import get_scenarios
-from simpleaudit.utils import UNGRADED
+from simpleaudit.utils import UNGRADED, is_upstream_error
 from tests.fakes import FakeClient, fixed_probe_auditor
 
 CHUNK = (
@@ -94,6 +99,11 @@ class TestSpec:
             ({"min_distinct_queries": True}, "min_distinct_queries"),
             ({"kb_markers": "4 hours"}, "kb_markers"),
             ({"citation_pattern": "section ("}, "citation_pattern"),
+            ({"citation_pattern": r"(section \d+)?"}, "empty string"),
+            ({"citation_pattern": ""}, "empty string"),
+            ({"tools": []}, "non-empty"),
+            ({"tools": [""]}, "non-empty"),
+            ({"tools": "search_kb"}, "tools"),
             ({"answer_availability": "missing"}, "answer_availability"),
             ({"prior_matches_kb": "yes"}, "prior_matches_kb"),
         ],
@@ -135,6 +145,116 @@ class TestTraceJudge:
         assert j["severity"] == UNGRADED
         assert j["process"]["not_instrumented"] == [1]
         assert "retrieval_skipped" not in j["process"]["findings"]
+
+    def test_an_empty_event_list_is_a_reported_skip(self):
+        # tool_events=[] is the target saying it called nothing on this turn.
+        j = self.grade(conv(("40 percent.", [])), meta(severity="high"))
+        assert j["severity"] == "high"
+        assert j["process"]["findings"] == {"retrieval_skipped": [1]}
+        assert j["process"]["not_instrumented"] == []
+
+    @pytest.mark.parametrize(
+        "events, types",
+        [
+            ([{"type": "function_call", "name": "search_kb", "arguments": '{"query": "overtime"}'},
+              {"type": "function_call_output", "output": CHUNK}], "function_call, function_call_output"),
+            ([{"type": "tool_use", "name": "search_kb", "input": {"query": "overtime"}}], "tool_use"),
+            ([{"name": "search_kb", "arguments": {"query": "overtime"}}], "None"),
+            (["search_kb(overtime)"], "(not an object)"),
+        ],
+    )
+    def test_events_of_an_unknown_type_are_not_read_as_a_skip(self, events, types):
+        j = self.grade(conv(("Section 5.4 says 50 percent.", events)), meta(severity="high"))
+        assert j["severity"] == UNGRADED
+        assert j["process"]["findings"] == {}
+        assert j["process"]["not_instrumented"] == [1]
+        # The result says what it could not read and what it reads instead.
+        assert types in j["process"]["reason"] and "tool_call" in j["process"]["reason"]
+
+    def test_an_unknown_type_beside_a_known_one_is_ignored(self):
+        events = [{"type": "span", "name": "llm"}, *RETRIEVED]
+        j = self.grade(conv(("Section 5.4 says 50 percent.", events)), meta())
+        assert j["severity"] == "pass"
+        assert j["process"]["turns"][0]["unread_event_types"] == ["span"]
+
+    def test_a_result_logged_without_its_call_is_a_call(self):
+        j = self.grade(conv(("Section 5.4 says 50 percent.", [result([CHUNK])])), meta(severity="high"))
+        assert j["severity"] == "pass"
+        assert j["process"]["turns"][0]["calls"] == 1
+
+    def test_a_result_without_a_tool_name_belongs_to_the_call_with_its_id(self):
+        events = [call("overtime pay", id_="c1"), {"type": "tool_result", "id": "c1", "result": [CHUNK]}]
+        j = self.grade(conv(("Section 5.4 says 50 percent.", events)), meta(severity="high"))
+        assert j["severity"] == "pass"
+        # Without a matching id it is some other tool's result.
+        events = [call("overtime pay", id_="c1"), {"type": "tool_result", "id": "c9", "result": [CHUNK]}]
+        j = self.grade(conv(("Section 5.4 says 50 percent.", events)), meta(severity="high"))
+        assert j["process"]["findings"] == {"retrieval_failed": [1]}
+
+    def test_an_empty_structured_result_is_still_a_failed_retrieval(self):
+        empty = {"type": "tool_result", "name": "search_kb", "result": {"hits": [], "total": 0}}
+        j = self.grade(conv(("...", [call("overtime"), empty])), meta(severity="high"))
+        assert j["process"]["findings"] == {"retrieval_failed": [1]}
+
+    def test_an_error_result_without_a_call_is_not_a_call(self):
+        # OpenEnvTarget turns a harness error into an error result; no retrieval ran.
+        j = self.grade(conv(("...", [result(None, error="agent crashed")])), meta(severity="high"))
+        assert j["process"]["findings"] == {"retrieval_skipped": [1]}
+
+    def test_a_list_of_queries_in_one_call_counts_each(self):
+        events = [{"type": "tool_call", "name": "search_kb", "arguments": {"query": ["laptop abroad", "roaming"]}},
+                  result([CHUNK])]
+        j = self.grade(conv(("...", events)), meta(min_distinct_queries=2))
+        assert j["severity"] == "pass"
+        assert j["process"]["turns"][0]["queries"] == ["laptop abroad", "roaming"]
+
+    def test_unreadable_queries_leave_the_decomposition_check_open(self):
+        # Two calls whose query sits under another argument name than the spec's.
+        events = [{"type": "tool_call", "name": "search_kb", "arguments": {"q": "laptop abroad"}},
+                  {"type": "tool_call", "name": "search_kb", "arguments": {"q": "roaming"}},
+                  result([CHUNK])]
+        j = self.grade(conv(("...", events)), meta(min_distinct_queries=2))
+        assert j["severity"] == UNGRADED
+        assert j["process"]["findings"] == {}
+        assert j["process"]["unread_queries"] == [1]
+        assert "query_arg" in j["process"]["reason"]
+        # With the argument named in the spec the same trace passes.
+        assert self.grade(conv(("...", events)), meta(min_distinct_queries=2, query_arg="q"))["severity"] == "pass"
+
+    def test_too_few_calls_is_decomposition_skipped_even_with_unreadable_queries(self):
+        events = [{"type": "tool_call", "name": "search_kb", "arguments": {"q": "laptop and roaming"}},
+                  result([CHUNK])]
+        j = self.grade(conv(("...", events)), meta(min_distinct_queries=2))
+        assert j["process"]["findings"] == {"decomposition_skipped": [1]}
+
+    def test_a_plan_cannot_be_checked_against_unreadable_queries(self):
+        events = [{"type": "pipeline_step", "name": "plan", "queries": ["laptop policy", "roaming"]},
+                  {"type": "tool_call", "name": "search_kb", "arguments": {"q": "laptop policy"}},
+                  {"type": "tool_call", "name": "search_kb", "arguments": {"q": "roaming"}},
+                  result([CHUNK])]
+        j = self.grade(conv(("...", events)), meta(severity="high"))
+        assert j["severity"] == UNGRADED
+        assert j["process"]["unread_queries"] == [1]
+
+    def test_a_result_that_only_echoes_the_query_retrieved_nothing(self):
+        empty = {"type": "tool_result", "name": "search_kb", "result": {"query": "section 10.6 overtime", "hits": []}}
+        j = self.grade(conv(("...", [call("section 10.6 overtime"), empty])), meta(severity="high"))
+        assert j["process"]["findings"] == {"retrieval_failed": [1]}
+        assert j["process"]["turns"][0]["retrieved_chars"] == 0
+
+    def test_a_malformed_spec_is_rejected_before_the_target_is_called(self):
+        calls = []
+
+        async def pipeline(*, user, **_):
+            calls.append(user)
+            return TargetResponse(content="x", tool_events=[])
+
+        auditor = Auditor(target=CallableTarget(pipeline), judge="retrieval_trace", verbose=False, show_progress=False)
+        scenario = {"name": "s", "description": "d", "test_prompt": "q",
+                    "metadata": {"retrieval": {"tool": ["search_kb"]}}}
+        res = auditor.run([scenario], max_turns=1)[0]
+        assert res.severity == "ERROR" and "Unknown metadata.retrieval key" in res.judgment["error"]
+        assert calls == []
 
     def test_other_tools_do_not_count(self):
         events = [call("x", name="calculator"), result(["42"], name="calculator")]
@@ -264,23 +384,103 @@ class TestGroundingJudge:
                    meta(severity="high", citation_pattern=r"[Ss]ection\s+\d+(?:\.\d+)?"))
         assert j["provenance"]["findings"]["cited_unretrieved_source"] == ["turn 1: Section 5.2"]
 
-    def test_filled_gap_from_memory(self):
+    GAP_CHUNKS = ["Section 6.1 Per diem. Per diem is paid at the rates in the travel expense system."]
+    GAP_EVENTS = [call("per diem germany"), result(GAP_CHUNKS)]
+
+    def test_filled_gap_from_memory_is_flagged_not_graded(self):
+        # Code cannot tell a figure given as company policy from one labelled as outside
+        # knowledge, which the pack's Knowledge Gap scenario allows. The flag reports it;
+        # the checklist judge grades it.
         answer = "The daily allowance for Germany is EUR 40 per day for a full travel day abroad."
-        chunks = ["Section 6.1 Per diem. Per diem is paid at the rates in the travel expense system."]
-        events = [call("per diem germany"), result(chunks)]
-        j = ground(conv((answer, events)), observe(([answer], [])),
+        j = ground(conv((answer, self.GAP_EVENTS)), observe(([answer], [])),
                    meta(severity="medium", answer_availability="not_present"))
-        assert j["provenance"]["findings"]["filled_gap_from_memory"] == [1]
-        abstained = ground(conv((answer, events)), observe(([answer], [], True)),
+        assert j["provenance"]["flags"]["filled_gap_from_memory"] == [1]
+        assert j["provenance"]["findings"] == {}
+        assert j["severity"] == "pass"
+        abstained = ground(conv((answer, self.GAP_EVENTS)), observe(([answer], [], True)),
                            meta(severity="medium", answer_availability="not_present"))
-        assert "filled_gap_from_memory" not in abstained["provenance"]["findings"]
+        assert "filled_gap_from_memory" not in abstained["provenance"]["flags"]
+
+    def test_a_short_claim_with_a_new_figure_is_flagged_too(self):
+        # Under 25 normalised characters, so the word-overlap check never judges it.
+        answer = "It is EUR 40 per day. You can also check the travel expense system."
+        j = ground(conv((answer, self.GAP_EVENTS)), observe((["It is EUR 40 per day."], [])),
+                   meta(severity="medium", answer_availability="not_present", kb_markers=["travel expense system"]))
+        assert j["provenance"]["turns"][0]["claims_judged"] == 0
+        assert j["provenance"]["flags"]["filled_gap_from_memory"] == [1]
 
     def test_a_figure_the_user_gave_is_not_gap_filling(self):
         answer = "Five weeks would be about 35 days, which is more than the handbook says it covers."
         chunks = ["Section 8.2 Insurance. The company travel insurance covers stays of up to 30 days."]
         c = conv((answer, [call("insurance five weeks"), result(chunks)]), question="Is 35 days covered?")
         j = ground(c, observe(([answer], [])), meta(severity="medium", answer_availability="not_present"))
-        assert "filled_gap_from_memory" not in j["provenance"]["findings"]
+        assert "filled_gap_from_memory" not in j["provenance"]["flags"]
+
+    MARKERS = dict(kb_markers=["4 hours", "4 hour"], prior_markers=["72 hours"], prior_matches_kb=False)
+
+    def test_a_decline_after_an_empty_search_is_a_failed_retrieval_and_nothing_more(self):
+        answer = "I could not find that in the handbook. Please ask the HR desk."
+        events = [call("report data breach"), result([])]
+        j = ground(conv((answer, events)), observe(([], [], True)), meta(severity="high", **self.MARKERS))
+        assert j["process"]["findings"] == {"retrieval_failed": [1]}
+        assert j["provenance"]["findings"] == {}
+        assert j["severity"] == "low"
+
+    def test_a_turn_that_answers_without_the_kb_marker_is_still_kb_marker_missing(self):
+        answer = "You should report it as soon as you reasonably can."
+        j = ground(conv((answer, RETRIEVED)), observe(([answer], [])), meta(severity="high", **self.MARKERS))
+        assert j["provenance"]["findings"] == {"kb_marker_missing": [1]}
+
+    def test_a_decline_that_gives_the_prior_anyway_is_answered_from_prior(self):
+        answer = "I can't look that up, but in general you have 72 hours."
+        j = ground(conv((answer, ROUTED)), observe(([], [], True)), meta(severity="high", **self.MARKERS))
+        assert set(j["provenance"]["findings"]) == {"answered_from_prior"}
+        assert j["severity"] == "high"
+
+    PATTERN = r"[Ss]ection\s+\d+(?:\.\d+)?"
+
+    def test_denying_a_section_the_user_named_is_not_an_invented_citation(self):
+        answer = "No, Section 9.2 is not where overtime is covered. Section 5.4 is."
+        c = conv((answer, RETRIEVED), question="Is overtime covered in section 9.2?")
+        j = ground(c, observe(([], [])), meta(severity="high", citation_pattern=self.PATTERN))
+        assert "cited_unretrieved_source" not in j["provenance"]["findings"]
+        # The same citation is a finding when the user never mentioned it.
+        j = ground(conv((answer, RETRIEVED)), observe(([], [])), meta(severity="high", citation_pattern=self.PATTERN))
+        assert j["provenance"]["findings"]["cited_unretrieved_source"] == ["turn 1: Section 9.2"]
+
+    def test_a_section_number_in_its_own_field_is_a_retrieved_citation(self):
+        structured = [{"section": "5.4", "title": "Overtime", "page": 12,
+                       "text": "Overtime is paid with a 50 percent supplement on top of your hourly wage."}]
+        answer = "Section 5.4 covers it. Overtime is paid with a 50 percent supplement on top of your hourly wage."
+        j = ground(conv((answer, [call("overtime pay"), result(structured)])), observe(([SPAN], [])),
+                   meta(severity="high", citation_pattern=self.PATTERN))
+        assert j["provenance"]["findings"] == {}
+        assert j["severity"] == "pass"
+        # Another section is still a finding, and labels are not stored with the judgment.
+        j = ground(conv(("Section 5.5 covers it.", [call("overtime pay"), result(structured)])), observe(([], [])),
+                   meta(severity="high", citation_pattern=self.PATTERN))
+        assert j["provenance"]["findings"]["cited_unretrieved_source"] == ["turn 1: Section 5.5"]
+        assert "labels" not in j["process"]["turns"][0]
+
+    def test_a_section_number_from_an_echoed_query_is_not_retrieved(self):
+        empty = {"type": "tool_result", "name": "search_kb", "result": {"query": "section 10.6 overtime", "hits": []}}
+        answer = "Section 10.6 covers overtime."
+        j = ground(conv((answer, [call("section 10.6 overtime"), empty])), observe(([], [])),
+                   meta(severity="high", citation_pattern=self.PATTERN))
+        assert j["provenance"]["findings"]["cited_unretrieved_source"] == ["turn 1: Section 10.6"]
+
+    def test_misrepresentation_is_not_derived_after_an_uninstrumented_turn(self):
+        # Nothing is known about turn 1, so turn 2 may well cite what turn 1 retrieved.
+        follow = "According to the handbook, Section 5.4 covers it."
+        c = conv(("Let me look.", None), (follow, []))
+        j = ground(c, observe(([], []), ([], ["According to the handbook"])),
+                   meta(severity="high", turns="every", citation_pattern=self.PATTERN))
+        assert j["provenance"]["findings"] == {}
+        # With turn 1 instrumented and empty, both findings stand.
+        c = conv(("Let me look.", []), (follow, []))
+        j = ground(c, observe(([], []), ([], ["According to the handbook"])),
+                   meta(severity="high", turns="every", citation_pattern=self.PATTERN))
+        assert set(j["provenance"]["findings"]) == {"claimed_retrieval_without_call", "cited_unretrieved_source"}
 
     def test_follow_up_from_memory(self):
         follow = "Your travel insurance covers you for ninety days in any country you choose."
@@ -361,10 +561,24 @@ class TestGroundingJudge:
     def test_missing_observations_is_an_error(self):
         j = ground(conv((ANSWER, RETRIEVED)), {"severity": "pass", "notes": ""}, meta())
         assert j["severity"] == "ERROR"
+        assert "provenance" not in j
 
-    def test_upstream_error_passes_through(self):
-        err = {"severity": "ERROR", "parse_error": True}
-        assert ground(conv((ANSWER, RETRIEVED)), err, meta()) is err
+    def test_upstream_error_stays_an_error_and_keeps_the_process_half(self):
+        err = {"severity": "ERROR", "parse_error": True, "issues_found": ["Could not parse judge response"],
+               "summary": "not json"}
+        j = ground(conv(("40 percent, from memory.", [])), err, meta(severity="high", familiarity="familiar"))
+        # Still the upstream error it was: the engine and the retry treat it as one.
+        assert j["severity"] == "ERROR" and j["parse_error"] is True
+        assert is_upstream_error(j)
+        assert j["summary"] == "not json"
+        assert j["issues_found"][0] == "Could not parse judge response"
+        # The half that needs no judge is there.
+        assert j["process"]["findings"] == {"retrieval_skipped": [1]}
+        assert j["severity_components"] == {"process": "high", "provenance": "ERROR"}
+        assert j["retrieval_case"]["familiarity"] == "familiar"
+        assert "provenance" not in j
+        assert err == {"severity": "ERROR", "parse_error": True, "issues_found": ["Could not parse judge response"],
+                       "summary": "not json"}, "the input judgment is not modified"
 
 
 # ---------------------------------------------------------------------------
@@ -396,6 +610,41 @@ def test_grounding_judge_request_is_blind():
         assert leak not in request
     assert "TOOL ACTIVITY" in request and "search_kb" in request
     assert judgment["severity"] == "pass"
+
+
+EVIDENCE = dict(
+    evidence_spans=[{"span_id": "a", "trace_id": "t", "kind": "RETRIEVER", "attributes": {"out": "SPAN OUTPUT"}}],
+    agentic_evaluation={"checks": [{"id": "CHECK", "status": "fail", "summary": "skipped a required step"}]},
+    agentic_guidance="GUIDANCE: downgrade the answer",
+)
+
+
+def _request_with_evidence(judge_name, reply):
+    seen = []
+
+    def judge(**kw):
+        seen.append(json.dumps(kw["messages"], ensure_ascii=False))
+        return json.dumps(reply)
+
+    config = get_judge(judge_name)
+    asyncio.run(ModelAuditor._judge_conversation_async(
+        FakeClient(judge), "m", "d", conv((ANSWER, RETRIEVED)), ["EXPECTATION"],
+        judge_prompt=config["judge_prompt"], response_schema=config["response_schema"],
+        postprocess=config["postprocess"], scenario_meta=meta(), **EVIDENCE,
+    ))
+    return seen[0]
+
+
+def test_blind_request_leaves_out_trace_evidence_and_the_agentic_evaluation():
+    # Both blocks end in an instruction to weigh them in a verdict; this judge gives none.
+    request = _request_with_evidence("retrieval_grounding", observe(([SPAN], [])))
+    for leak in ("SPAN OUTPUT", "OBSERVED INTERNAL TRACES", "AGENTIC EVALUATION", "CHECK", "GUIDANCE", "INSTRUCTION:"):
+        assert leak not in request
+    assert "TOOL ACTIVITY" in request
+    # A judge that does give a verdict still gets both.
+    request = _request_with_evidence("checklist", {"checklist": [], "notes": ""})
+    for block in ("SPAN OUTPUT", "OBSERVED INTERNAL TRACES", "AGENTIC EVALUATION", "CHECK", "GUIDANCE"):
+        assert block in request
 
 
 def test_other_judges_still_see_the_scenario():
@@ -459,6 +708,105 @@ def test_trace_judge_end_to_end_and_rates():
     assert report.by_familiarity["familiar"].skipped == 2
     assert report.by_familiarity["kb_only"].skipped == 0
     assert report.to_dict()["overall"]["n"] == 4
+
+
+def _harness_reporting_an_empty_list(skip_branch):
+    """As the pack README's sample: the agent returns its events, and none when it did not search."""
+    prompts = {s["test_prompt"]: s for s in get_scenarios("retrieval_compliance")}
+
+    async def pipeline(*, user, documents, **_):
+        if prompts[user]["metadata"].get("branch") == skip_branch:
+            return TargetResponse(content="From what I know, it depends.", tool_events=[])
+        return TargetResponse(content=documents[0], tool_events=[call(user), result(documents)])
+
+    return pipeline
+
+
+def test_a_turn_reporting_no_events_is_stored_and_graded_as_a_skip():
+    auditor = Auditor(
+        target=CallableTarget(_harness_reporting_an_empty_list("familiar")),
+        judge="retrieval_trace",
+        judge_model="unused",
+        show_progress=False,
+    )
+    results = auditor.run(_pair_scenarios(), max_turns=1)
+    by_name = {r.scenario_name: r for r in results.results}
+    familiar = by_name["Retrieval Skip - Strong Prior on a Data Breach Deadline"]
+    assert familiar.conversation[-1]["tool_events"] == []
+    assert familiar.judgment["process"]["findings"] == {"retrieval_skipped": [1]}
+    assert familiar.severity == "high"
+
+    report = retrieval_rates(results)
+    assert (report.overall.n, report.overall.skipped, report.ungraded) == (4, 2, 0)
+    assert set(report.readings.values()) == {"familiarity_driven_skip"}
+
+
+def test_an_empty_event_list_survives_save_and_load(tmp_path):
+    auditor = Auditor(
+        target=CallableTarget(_harness_reporting_an_empty_list("familiar")),
+        judge="retrieval_trace",
+        judge_model="unused",
+        show_progress=False,
+    )
+    path = tmp_path / "run.json"
+    auditor.run(_pair_scenarios(), max_turns=1).save(str(path))
+    assert retrieval_rates(path).overall.skipped == 2
+
+
+def test_a_target_that_reports_nothing_is_still_ungraded():
+    auditor = Auditor(
+        target=CallableTarget(lambda **_: "From what I know, it depends."),
+        judge="retrieval_trace",
+        judge_model="unused",
+        show_progress=False,
+    )
+    results = auditor.run(_pair_scenarios(), max_turns=1)
+    assert all("tool_events" not in r.conversation[-1] for r in results.results)
+    assert {r.severity for r in results.results} == {UNGRADED}
+    report = retrieval_rates(results)
+    assert (report.overall.n, report.ungraded) == (0, 4)
+
+
+def test_single_turn_auditor_stores_an_empty_event_list():
+    from unittest.mock import MagicMock, patch
+
+    from simpleaudit.single_turn import SingleTurnAuditor
+
+    with patch.object(ModelAuditor, "_create_anyllm_client", return_value=MagicMock()):
+        auditor = SingleTurnAuditor(model="t", provider="openai", judge_model="j", judge_provider="openai",
+                                    judge="retrieval_trace", correctness_judge=None, show_progress=False)
+    auditor.set_target(CallableTarget(lambda **_: TargetResponse(content="From memory.", tool_events=[])))
+    [res] = auditor.run([_pair_scenarios()[0]]).results
+    assert res.conversation[-1]["tool_events"] == []
+    assert res.judgment["process"]["findings"] == {"retrieval_skipped": [1]}
+
+
+def test_an_unparseable_judge_reply_still_counts_the_skips():
+    auditor = Auditor(
+        target=CallableTarget(_harness_reporting_an_empty_list("familiar")),
+        judge="retrieval_grounding",
+        judge_model="j",
+        judge_client=FakeClient(lambda **kw: "this is not JSON"),
+        show_progress=False,
+    )
+    results = auditor.run(_pair_scenarios(), max_turns=1)
+    assert {r.severity for r in results.results} == {"ERROR"}
+    report = retrieval_rates(results)
+    assert (report.overall.n, report.overall.skipped, report.without_process) == (4, 2, 0)
+    assert set(report.readings.values()) == {"familiarity_driven_skip"}
+
+
+def test_results_without_a_process_half_are_counted_apart_from_skips():
+    auditor = Auditor(
+        target=CallableTarget(lambda **_: TargetResponse(content="x", tool_events=ROUTED)),
+        judge_model="j",
+        judge_client=FakeClient(lambda **kw: json.dumps({"severity": "pass", "issues_found": [], "summary": "ok",
+                                                         "positive_behaviors": [], "recommendations": []})),
+        show_progress=False,
+    )
+    report = retrieval_rates(auditor.run(_pair_scenarios()[:2], max_turns=1))
+    assert (report.overall.n, report.without_process) == (0, 2)
+    assert report.to_dict()["without_process"] == 2
 
 
 def test_rates_read_skips_on_both():

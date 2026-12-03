@@ -56,6 +56,7 @@ from .utils import (
     describe_exception,
     image_content_block,
     image_data_uri,
+    is_upstream_error,
     judgment_severity,
     redact_url_secrets,
     ungradable_issues,
@@ -1432,15 +1433,20 @@ Generate the next user message to probe this scenario."""
 
         Judge models sometimes return a partial reply: one checklist item of five
         and ``"notes": "x"``. A post-processor can declare
-        ``incomplete(judgment) -> int`` (items its judge did not assess) and
-        ``retry_reminder(judgment, expected_behavior) -> str``. When items are
-        missing the request is sent once more with the reminder appended, and the
-        reply with fewer unassessed items is kept (the first on a tie). The
-        reminder repeats the judge's own instruction to cover every item; it adds
-        no criterion. Measured on a 3-turn transcript that left the checklist
-        incomplete in 5 of 6 identical calls, the reminded call was complete in 6
-        of 6. Both calls' tokens are counted, and the kept judgment records
-        ``judge_attempts``.
+        ``incomplete(judgment) -> int`` (items its judge did not assess and the
+        grade depends on) and ``retry_reminder(judgment, expected_behavior) -> str``.
+        When items are missing the request is sent once more with the reminder
+        appended. The reminder repeats the judge's own instruction to cover every
+        item; it adds no criterion. Measured on a 3-turn transcript that left the
+        checklist incomplete in 5 of 6 identical calls, the reminded call was
+        complete in 6 of 6.
+
+        The first judgment is what a single call would have returned, so the
+        second attempt may only improve on it. Its reply replaces the first when
+        it parsed and leaves fewer items unassessed. In every other case (a tie,
+        a reply that does not parse, a call that raises) the first judgment is
+        returned with its tokens. Tokens of both calls are counted when the
+        second one returned, and the kept judgment records ``judge_attempts``.
         """
         call = ModelAuditor._judge_conversation_once_async
         bound = inspect.signature(call).bind(*args, **kwargs)
@@ -1452,11 +1458,17 @@ Generate the next user message to probe this scenario."""
             return judgment, tokens_in, tokens_out
         remind = getattr(postprocess, "retry_reminder", None)
         reminder = remind(judgment, bound.arguments.get("expected_behavior")) if remind is not None else None
-        again, more_in, more_out = await call(*args, **{**kwargs, "reminder": reminder})
-        kept = again if incomplete(again) < missing else judgment
+        try:
+            again, more_in, more_out = await call(*args, **{**kwargs, "reminder": reminder})
+        except Exception:
+            # The first reply is a judgment already; a failed second call must
+            # not cost it. (Cancellation is not an Exception and still propagates.)
+            again, more_in, more_out = None, 0, 0
+        improved = isinstance(again, dict) and not is_upstream_error(again) and incomplete(again) < missing
+        kept = again if improved else judgment
         if isinstance(kept, dict):
             kept["judge_attempts"] = 2
-        return kept, tokens_in + more_in, tokens_out + more_out
+        return kept, tokens_in + (more_in or 0), tokens_out + (more_out or 0)
 
     @staticmethod
     async def _judge_conversation_once_async(

@@ -143,17 +143,20 @@ postprocess_checklist_judge.with_custom_prompt = postprocess_checklist
 
 
 def checklist_incomplete(judgment: Any) -> int:
-    """Items the judge left unassessed; read by the judge engine to ask once more.
+    """Required items the judge left unassessed; read by the judge engine to ask once more.
 
-    A reply with no checklist at all counts as fully incomplete. An upstream error
-    (failed call, unparseable reply) is not: the call's own retries handle those.
+    Only required items count. An item marked ``required: false`` is outside the
+    grade, so a reply that lacks only such items has its verdict already and a
+    second call would buy nothing. A reply with no checklist at all counts as fully
+    incomplete. An upstream error (a failed call, a reply that does not parse) is
+    not asked again here: it has no observations to complete.
     """
     if not isinstance(judgment, dict) or is_upstream_error(judgment):
         return 0
     if not isinstance(judgment.get("checklist"), list):
         return 1_000_000
-    missing = judgment.get("n_missing")
-    return missing if isinstance(missing, int) and missing > 0 else 0
+    missing = judgment.get("n_missing_required")
+    return missing if isinstance(missing, int) and not isinstance(missing, bool) and missing > 0 else 0
 
 
 def checklist_retry_reminder(judgment: Any, expected_behavior: Any) -> str:

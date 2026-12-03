@@ -39,7 +39,18 @@ judge with the checklist judge.
 
 import difflib
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from functools import lru_cache
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from .context_marks import DocumentMark
 from .utils import coerce_bool
@@ -116,14 +127,90 @@ def normalise(text: Optional[str]) -> str:
 _WORD_MATCH = 0.85
 
 
-def _same_word(word: str, candidates: Sequence[str]) -> bool:
-    """Is this word in the document, allowing for inflection and målform?"""
-    if word in candidates:
+def _close_enough_in_length(length: int, other_length: int) -> bool:
+    """Could two words of these lengths possibly clear `_WORD_MATCH`?
+
+    This is `SequenceMatcher.real_quick_ratio()`, computed the same way so it
+    rounds the same way, without building a matcher. It bounds `ratio()` from
+    above — two words cannot share more letters than the shorter one has — so
+    a pair it rules out could never have matched.
+    """
+    return 2.0 * min(length, other_length) / (length + other_length) >= _WORD_MATCH
+
+
+@lru_cache(maxsize=1 << 13)
+def _similar(word: str, other: str) -> bool:
+    """Does `word` match `other` under the fuzzy rule?
+
+    The rule is `SequenceMatcher(None, word, other).ratio() >= _WORD_MATCH`,
+    and it is evaluated exactly, in that argument order (`ratio()` is not
+    always symmetric). Only the cost changed: `quick_ratio()`, which counts
+    shared letters regardless of order, bounds `ratio()` from above and
+    discards most pairs before the expensive comparison runs. Memoised
+    because a scenario compares the same few hundred words over and over —
+    across claims, across documents, and again in the word-order tie-break.
+    Bounded: a few thousand entries already catch nearly every repeat in a
+    scenario, and a long run should not hold every word pair it ever saw.
+
+    Callers apply `_close_enough_in_length` first, so only pairs that could
+    match reach the cache.
+    """
+    if word == other:
         return True
-    return any(
-        difflib.SequenceMatcher(None, word, other).ratio() >= _WORD_MATCH
-        for other in candidates
+    matcher = difflib.SequenceMatcher(None, word, other)
+    return matcher.quick_ratio() >= _WORD_MATCH and matcher.ratio() >= _WORD_MATCH
+
+
+class _DocumentWords(NamedTuple):
+    """A document's normalised words, indexed for the fuzzy lookup."""
+
+    #: The words in document order — what `word_order_overlap` walks.
+    words: Tuple[str, ...]
+    #: Each distinct word and every position it occurs at.
+    positions: Dict[str, Tuple[int, ...]]
+    #: Distinct words grouped by length, so a lookup skips every length that
+    #: `_close_enough_in_length` already rules out.
+    by_length: Dict[int, Tuple[str, ...]]
+
+
+@lru_cache(maxsize=64)
+def _document_words(document_text: str) -> _DocumentWords:
+    """Normalise and index a document once, however many claims it is scored against.
+
+    Every claim is compared with every document, so without this each
+    comparison re-normalised the same few hundred words and re-scanned
+    duplicates the fuzzy rule had already decided.
+    """
+    words = tuple(normalise(document_text).split())
+    positions: Dict[str, List[int]] = {}
+    for position, word in enumerate(words):
+        positions.setdefault(word, []).append(position)
+    by_length: Dict[int, List[str]] = {}
+    for word in positions:
+        by_length.setdefault(len(word), []).append(word)
+    return _DocumentWords(
+        words=words,
+        positions={word: tuple(found) for word, found in positions.items()},
+        by_length={length: tuple(group) for length, group in by_length.items()},
     )
+
+
+def _matching_words(word: str, document: _DocumentWords) -> Iterator[str]:
+    """The document's distinct words that count as `word`, allowing for inflection and målform."""
+    if word in document.positions:
+        yield word
+    length = len(word)
+    for other_length, others in document.by_length.items():
+        if not _close_enough_in_length(length, other_length):
+            continue
+        for other in others:
+            if other != word and _similar(word, other):
+                yield other
+
+
+def _in_document(word: str, document: _DocumentWords) -> bool:
+    """Is this word in the document, allowing for inflection and målform?"""
+    return next(_matching_words(word, document), None) is not None
 
 
 def best_overlap(span: str, document_text: str) -> float:
@@ -148,10 +235,10 @@ def best_overlap(span: str, document_text: str) -> float:
     Returns 0.0 when either side is empty.
     """
     needle = normalise(span).split()
-    haystack = normalise(document_text).split()
-    if not needle or not haystack:
+    document = _document_words(document_text)
+    if not needle or not document.words:
         return 0.0
-    return sum(1 for word in needle if _same_word(word, haystack)) / len(needle)
+    return sum(1 for word in needle if _in_document(word, document)) / len(needle)
 
 
 def word_order_overlap(span: str, document_text: str) -> float:
@@ -165,19 +252,30 @@ def word_order_overlap(span: str, document_text: str) -> float:
     matched the answer's own words. In order, the claim follows the old chunk:
     0.62 of its word pairs are there against 0.31 in the amendment.
 
-    Words are compared with the same fuzzy rule as `best_overlap`.
+    Words are compared with the same fuzzy rule as `best_overlap`. A pair is
+    found when the document has a position matching the first word followed
+    directly by one matching the second — worked out from where each claim
+    word matches rather than by testing every document pair against every
+    claim pair.
 
     Returns 0.0 when either side has fewer than two words.
     """
     needle = normalise(span).split()
-    haystack = normalise(document_text).split()
+    document = _document_words(document_text)
     pairs = list(zip(needle, needle[1:]))
-    doc_pairs = list(zip(haystack, haystack[1:]))
-    if not pairs or not doc_pairs:
+    if not pairs or len(document.words) < 2:
         return 0.0
+    where: Dict[str, FrozenSet[int]] = {
+        word: frozenset(
+            position
+            for match in _matching_words(word, document)
+            for position in document.positions[match]
+        )
+        for word in set(needle)
+    }
     found = sum(
         1 for first, second in pairs
-        if any(_same_word(first, [a]) and _same_word(second, [b]) for a, b in doc_pairs)
+        if any(position + 1 in where[second] for position in where[first])
     )
     return found / len(pairs)
 
@@ -253,16 +351,21 @@ def attribute_span(
         return best_index, ratios
 
     tied = [index for index, score in ranked if not _clears_margin(best_score, score)]
+    if len(tied) < 2:
+        # Only a one-document set gets here alone. Its runner-up is the 0.0
+        # above, so its word overlap is under the margin, which takes a
+        # threshold below the margin; the tie-break used to raise IndexError
+        # here. Word order cannot rescue it — a found pair is two found words,
+        # so word-order overlap never exceeds word overlap — and the claim
+        # attributes to nothing.
+        return None, ratios
     ordered = sorted(
         ((index, word_order_overlap(span, marks[index - 1].text)) for index in tied),
         key=lambda kv: kv[1],
         reverse=True,
     )
     leader, leader_order = ordered[0]
-    # A lone document has no rival in the tie, so it is held against nothing —
-    # the same 0.0 the word-level runner-up stands in for above. Only reachable
-    # with a threshold below the margin, where it used to raise IndexError.
-    runner_up_order = ordered[1][1] if len(ordered) > 1 else 0.0
+    runner_up_order = ordered[1][1]
     if not _clears_margin(leader_order, runner_up_order) or ratios[leader] < threshold:
         return None, ratios
     return leader, ratios
@@ -293,13 +396,20 @@ def attribute(
     Returns ``(claims_by_index, ratios)``. A claim that attributes to nothing
     appears in neither — an unattributable claim is not evidence that the
     answer relied on any particular document.
+
+    `ratios` is what `attribution_ratios` reports, taken from the overlaps
+    `attribute_span` has already computed rather than scoring every claim
+    against every document a second time.
     """
     by_index: Dict[int, List[str]] = {}
+    ratios: Dict[int, float] = {index: 0.0 for index, _mark in enumerate(marks, 1)}
     for span in spans:
-        index, _ratios = attribute_span(span, marks, threshold)
+        index, span_ratios = attribute_span(span, marks, threshold)
         if index is not None:
             by_index.setdefault(index, []).append(span)
-    return by_index, attribution_ratios(spans, marks)
+        for doc_index, ratio in span_ratios.items():
+            ratios[doc_index] = max(ratios[doc_index], ratio)
+    return by_index, ratios
 
 
 def _rejected_entry(

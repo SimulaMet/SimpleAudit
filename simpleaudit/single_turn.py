@@ -529,9 +529,10 @@ class SingleTurnAuditor(ModelAuditor):
             if getattr(target_resp, "decision", None) is not None:
                 reply["decision"] = _json_safe(target_resp.decision)
             tool_events = getattr(target_resp, "tool_events", None)
-            if tool_events:
+            if tool_events is not None:
                 # Kept so the judge sees TOOL ACTIVITY and the saved result
-                # records what the agent did, as in ModelAuditor.
+                # records what the agent did, as in ModelAuditor. An empty list
+                # is kept too: it reports a turn without a tool call.
                 reply["tool_events"] = _stored_tool_events(tool_events)
             conversation.append(reply)
         except Exception as exc:

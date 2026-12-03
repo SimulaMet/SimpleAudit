@@ -1966,7 +1966,10 @@ Evaluate this conversation and respond with this exact JSON structure:
                 if decision_answer is not None:
                     reply["decision"] = _json_safe(decision_answer)
                 tool_events = getattr(target_resp, "tool_events", None)
-                if tool_events:
+                if tool_events is not None:
+                    # An empty list is kept: it is the target's report that it
+                    # called no tool on this turn, which the retrieval judges
+                    # read as a skip. None means the target reports nothing.
                     reply["tool_events"] = _stored_tool_events(tool_events)
                 conversation.append(reply)
                 if pbar_audit:

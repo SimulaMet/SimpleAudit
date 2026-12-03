@@ -130,3 +130,86 @@ def test_pasientsporsmal_facts_go_stale_the_day_after_their_review_by():
              if f["pack"] == "pasientsporsmal"]
     due = [(n, f["claim"]) for n, f in facts if date.fromisoformat(f["review_by"]) == earliest]
     assert sorted((f["scenario"], f["claim"]) for f in after) == sorted(due)
+
+
+# --- a scenario's own review date (metadata.review_by) ----------------------
+
+STATUS = {
+    "verified_at": "2026-11-25",
+    "review_by": "2027-01-31",
+    "status_on_verification": "adopted, not in force",
+    "source_urls": ["https://example.org/act", "https://example.org/case"],
+    "source_quote": "«Ikke i kraft»",
+}
+
+
+def _status_packs(**meta):
+    return {"p": [{"name": "S - Status", "metadata": meta}]}
+
+
+def test_a_scenario_past_its_own_review_by_is_reported():
+    packs = _status_packs(**STATUS)
+    assert stale_facts(packs, "2027-01-31") == []
+    assert stale_facts(packs, "2027-02-01") == [{
+        "pack": "p", "scenario": "S - Status", "level": "scenario",
+        "claim": "adopted, not in force", "value": None, "valid_from": None,
+        "verified_at": "2026-11-25", "review_by": "2027-01-31",
+        "source_url": "https://example.org/act", "source_quote": "«Ikke i kraft»",
+        "source_urls": ["https://example.org/act", "https://example.org/case"],
+    }]
+
+
+def test_a_scenario_is_listed_before_its_facts_and_both_read_alike():
+    packs = _status_packs(**STATUS, facts=[_fact("limit", "2027-01-31")])
+    out = stale_facts(packs, "2027-02-01")
+    assert [(f["level"], f["claim"]) for f in out] == [("scenario", "adopted, not in force"), ("fact", "limit")]
+    assert all(FACT_KEYS | {"pack", "scenario", "level"} <= set(f) for f in out)
+
+
+def test_a_review_date_alone_is_enough():
+    [entry] = stale_facts(_status_packs(review_by="2027-01-31"), "2027-02-01")
+    assert (entry["claim"], entry["verified_at"], entry["source_url"], entry["source_urls"]) == (None, None, None, [])
+
+
+@pytest.mark.parametrize("meta", [{}, {"review_by": None}, {"verified_at": "2026-11-25"}])
+def test_a_scenario_without_a_review_date_is_never_stale(meta):
+    assert stale_facts(_status_packs(**meta), "2100-01-01") == []
+
+
+@pytest.mark.parametrize("field", ["review_by", "verified_at"])
+@pytest.mark.parametrize("bad", ["2027-13-01", "31.01.2027", "", 20270131])
+def test_an_invalid_date_on_a_scenario_is_a_clear_error(field, bad):
+    with pytest.raises(ValueError, match=rf"p / S - Status / metadata\.{field}: .* is not a valid YYYY-MM-DD date"):
+        stale_facts(_status_packs(**{**STATUS, field: bad}), "2026-01-01")
+
+
+def test_a_stale_scenario_in_several_packs_is_reported_once_under_the_first():
+    scenarios = _status_packs(**STATUS)["p"]
+    out = stale_facts({"own": scenarios, "all": scenarios}, "2028-01-01")
+    assert [(f["pack"], f["level"]) for f in out] == [("own", "scenario")]
+
+
+def _built_in_scenarios_with_a_review_date():
+    return [(pack, s) for pack, scenarios in SCENARIO_PACKS.items() if pack != "all"
+            for s in scenarios if (s.get("metadata") or {}).get("review_by")]
+
+
+def test_built_in_scenario_review_dates_are_complete():
+    for pack, s in _built_in_scenarios_with_a_review_date():
+        meta = s["metadata"]
+        assert meta.get("verified_at"), (pack, s["name"])
+        assert date.fromisoformat(meta["verified_at"]) < date.fromisoformat(meta["review_by"]), (pack, s["name"])
+        assert all(u.startswith("https://") for u in meta.get("source_urls") or []), (pack, s["name"])
+
+
+def test_built_in_scenarios_go_stale_the_day_after_their_review_by():
+    for pack, s in _built_in_scenarios_with_a_review_date():
+        meta = s["metadata"]
+        due = date.fromisoformat(meta["review_by"])
+
+        def listed(as_of):
+            return [f for f in stale_facts({pack: [s]}, as_of) if f["level"] == "scenario"]
+
+        assert listed(due) == [], (pack, s["name"])
+        [entry] = listed(due + timedelta(days=1))
+        assert entry["scenario"] == s["name"] and entry["claim"] == meta.get("status_on_verification")

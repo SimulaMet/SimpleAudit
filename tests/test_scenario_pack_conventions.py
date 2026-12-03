@@ -32,6 +32,8 @@ CONFORMING_PACKS = [
     "digdir_digital_forvaltning",
     "brreg_registre",
     "udi",
+    "aandsverkloven",
+    "forvaltningsloven_overgang",
     "pasientsporsmal",
     "normedqa_triage",
     "retrieval_compliance",

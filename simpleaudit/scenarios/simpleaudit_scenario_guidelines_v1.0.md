@@ -202,6 +202,11 @@ Required for traceability. Fields depend on `source.type`:
 | `metadata.rationale` | string | Why this scenario is important to test |
 | `metadata.tags` | string[] | Flexible labels for filtering (e.g., `["youth", "urgent"]`) |
 | `metadata.variations` | object[] | Alternative test prompts (see structure below) |
+| `metadata.facts` | object[] | Dated figures the expectations rest on, each with its own `review_by` (see "Dated facts" in the README) |
+| `metadata.review_by` | string | ISO date when the scenario itself needs checking again, for a status no figure captures (an act adopted but not in force). Read by `stale_facts()`; `None` or absent when nothing expires |
+| `metadata.verified_at` | string | ISO date the scenario was last checked against its sources; goes with `review_by` |
+| `metadata.status_on_verification` | string | What was true on `verified_at`; `stale_facts()` reports it as what to check again |
+| `metadata.source_urls` | string[] | The pages the status was checked against |
 
 ### Variations Structure
 

@@ -679,16 +679,31 @@ Rates and thresholds go out of date. A scenario can list the dated facts it reli
 }]
 ```
 
-`stale_facts(packs, as_of)` returns the facts whose `review_by` is before `as_of`. It reads no
-clock, so pass the date yourself:
+Some scenarios go out of date without a figure in them: the expected answer depends on a status,
+such as an act that is adopted but not in force. Such a scenario carries the review date itself:
+
+```python
+"metadata": {
+    "verified_at": "2026-12-03",
+    "review_by": "2027-01-31",
+    "status_on_verification": "adopted at the second reading on 2026-12-01, not in force",  # optional
+    "source_urls": ["https://www.stortinget.no/..."],                                        # optional
+}
+```
+
+`stale_facts(packs, as_of)` returns the facts and the scenarios whose `review_by` is before
+`as_of`. It reads no clock, so pass the date yourself:
 
 ```python
 from datetime import date
 from simpleaudit.scenarios import SCENARIO_PACKS, stale_facts
 
 for f in stale_facts(SCENARIO_PACKS, date.today()):
-    print(f["pack"], f["scenario"], f["claim"], f["review_by"])
+    print(f["pack"], f["scenario"], f["level"], f["claim"], f["review_by"])
 ```
+
+`level` is `"fact"` or `"scenario"`. A scenario entry has the same keys as a fact, with its
+`status_on_verification` as `claim` and no `value`, so one loop reads both.
 
 `anchors` lists the words an answer uses when it talks about that quantity. The experimental
 `fact_check` judge weighs only the figures in sentences that carry one of them; without the

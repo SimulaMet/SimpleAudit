@@ -18,8 +18,10 @@ Design notes:
     - **Transient failures are retried.** HTTP 408, 429 and 5xx (but not 501,
       505 or 511), timeouts and dropped connections are retried
       ``max_retries`` times (default 2), waiting ``retry_backoff * 2**attempt``
-      seconds plus up to 25% jitter, or for the server's ``Retry-After``, at
-      most 60 s per wait; any other 4xx fails the turn at once. A retried
+      seconds or the server's ``Retry-After``, plus up to 25% jitter and at
+      most 60 s per wait. Any other 4xx, a ``Retry-After`` over 60 s, an
+      unknown host, a refused connection and a certificate that fails
+      verification fail the turn at once. A retried
       request can reach the app twice: every attempt sends the same body and
       the same ``X-SimpleAudit-Turn-ID`` header, so the app can drop the
       duplicate. A turn can take up to roughly ``(max_retries + 1) * timeout``
@@ -28,7 +30,8 @@ Design notes:
       sending, each read of the reply), not to the whole request.
       ``max_retries=0`` sends each turn once.
     - **Connections are reused.** Without an injected ``client``, the target
-      keeps one ``httpx.AsyncClient`` per event loop, with no connection cap,
+      keeps one ``httpx.AsyncClient`` per event loop, with no connection cap
+      and no stored cookies (a ``Cookie`` header you set is still sent),
       closed when that loop shuts down or by ``aclose()``. With
       ``max_retries=0`` it opens a new connection for each turn. An injected
       client stays the caller's, with its own timeout and limits. If you run
@@ -43,7 +46,14 @@ import warnings
 from typing import Any, Dict, List, Optional, Union
 
 from ..context_marks import document_texts
-from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpoint
+from ._http import (
+    LoopClients,
+    check_retry_settings,
+    copy_without_clients,
+    send_with_retries,
+    warn_if_cleartext,
+    with_endpoint,
+)
 from .base import (
     token_count as _token_count,
     TargetContext,
@@ -149,11 +159,12 @@ class HTTPAppTarget:
         system_field: Optional[str] = None,
         # Retries after a transient failure (HTTP 408, 429, a 5xx other than
         # 501, 505 or 511, a timeout or a dropped connection), waiting
-        # retry_backoff * 2**attempt seconds plus up to 25% jitter, or the
-        # server's Retry-After (both capped at 60 s).
+        # retry_backoff * 2**attempt seconds or the server's Retry-After, plus
+        # up to 25% jitter (at most 60 s; a longer Retry-After is not retried).
         max_retries: int = 2,
         retry_backoff: float = 0.5,
     ) -> None:
+        check_retry_settings(max_retries, retry_backoff)
         self.url = url
         warn_if_cleartext(url)
         self.method = method.upper()
@@ -307,6 +318,10 @@ class HTTPAppTarget:
             input_tokens=_token_count(in_tok),
             output_tokens=_token_count(out_tok),
         )
+
+    def __copy__(self) -> HTTPAppTarget:
+        # Without this, a shallow copy would share this target's own clients.
+        return copy_without_clients(self)
 
     async def aclose(self) -> None:
         """Close the client this target opened on the running loop; an injected one stays open."""

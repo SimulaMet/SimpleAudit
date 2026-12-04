@@ -2,12 +2,18 @@
 
 HTTPAppTarget, DecisionTarget and ASRTarget run against an in-process httpx
 mock. Covers retrying a transient failure with the same request (also when
-Retry-After is unusable), sharing one uncapped client across the turns on an
-event loop (closed with the loop, without keep-alive when retries are off),
-and DecisionTarget errors that show the start of an unusable body.
+Retry-After is unusable), which failures are not retried and how long each
+wait is, sharing one uncapped client across the turns on an event loop
+(closed with the loop, without keep-alive when retries are off, storing no
+cookies), checked retry settings, copies that get their own clients, and
+DecisionTarget errors that show the start of an unusable body.
 """
 
 import asyncio
+import copy
+import random
+import socket
+import ssl
 import types
 
 import httpx
@@ -55,7 +61,8 @@ def endpoint(monkeypatch):
     """Every client the targets make for themselves talks to this mock.
 
     It plays ``endpoint.steps`` first, in order (an HTTP status, an httpx
-    exception class to raise, or a ready ``httpx.Response``), then answers as
+    exception class or instance to raise, or a ready ``httpx.Response``), then
+    answers as
     each endpoint would. ``endpoint.clients`` holds ``(kwargs, client)`` for
     each client made.
     """
@@ -70,6 +77,8 @@ def endpoint(monkeypatch):
                 return step
             if isinstance(step, int):
                 return httpx.Response(step, json={"error": "simulated"})
+            if isinstance(step, BaseException):
+                raise step
             raise step("simulated", request=request)
         if request.url.path.endswith("/systemone"):
             return httpx.Response(200, json=DECISION_REPLY)
@@ -86,17 +95,23 @@ def endpoint(monkeypatch):
     return state
 
 
-def _targets(tmp_path):
+def _targets(tmp_path, **settings):
     """Each target with the send() arguments for one turn; every request carries b"probe-1"."""
     audio = tmp_path / "a.wav"
     audio.write_bytes(b"RIFF probe-1")
     return [
-        (HTTPAppTarget("http://app/chat", response_path="answer", timeout=7.0), {"user": "probe-1"}),
         (
-            DecisionTarget("http://decisions.test/v1/systemone", "clef", timeout=7.0),
+            HTTPAppTarget("http://app/chat", response_path="answer", timeout=7.0, **settings),
+            {"user": "probe-1"},
+        ),
+        (
+            DecisionTarget("http://decisions.test/v1/systemone", "clef", timeout=7.0, **settings),
             {"user": "probe-1", "context": DECISION_CONTEXT},
         ),
-        (ASRTarget("whisper-1", base_url="http://asr/v1", timeout=7.0), {"user": "", "file_uri": str(audio)}),
+        (
+            ASRTarget("whisper-1", base_url="http://asr/v1", timeout=7.0, **settings),
+            {"user": "", "file_uri": str(audio)},
+        ),
     ]
 
 
@@ -118,7 +133,7 @@ def _targets(tmp_path):
     ids=[
         "http-503-timeout",
         "decision-429-dropped",
-        "asr-502-refused",
+        "asr-502-connect-error",
         "http-unusable-retry-after",
     ],
 )
@@ -167,6 +182,98 @@ def test_turns_on_one_loop_share_one_client_closed_with_the_loop(
     assert len(endpoint.clients) == 2
     assert endpoint.clients[1][1] is not first
     assert endpoint.clients[1][1].is_closed
+
+
+def _connect_error(cause):
+    """A ConnectError caused by ``cause``, as httpx raises it for a real connection."""
+    error = httpx.ConnectError("simulated")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    "step, attempts, waits",
+    [
+        (httpx.Response(429, headers={"Retry-After": "120"}), 1, []),
+        (_connect_error(ConnectionRefusedError(111, "Connection refused")), 1, []),
+        (_connect_error(socket.gaierror(socket.EAI_NONAME, "Name or service not known")), 1, []),
+        (_connect_error(ssl.SSLCertVerificationError(1, "certificate verify failed")), 1, []),
+        (_connect_error(socket.gaierror(socket.EAI_AGAIN, "Temporary failure")), 2, [0.625]),
+        (httpx.Response(429, headers={"Retry-After": "30"}), 2, [37.5]),
+        (httpx.Response(503, headers={"Retry-After": "58"}), 2, [60.0]),
+    ],
+    ids=[
+        "retry-after-over-60s",
+        "refused",
+        "unknown-host",
+        "bad-certificate",
+        "dns-try-again",
+        "retry-after-with-jitter",
+        "retry-after-jitter-capped",
+    ],
+)
+async def test_which_failures_are_retried_and_how_long_each_wait_is(
+    endpoint, sleeps, monkeypatch, tmp_path, step, attempts, waits
+):
+    monkeypatch.setattr(random, "random", lambda: 1.0)  # the most jitter: +25%
+    target, kwargs = _targets(tmp_path)[0]
+    endpoint.steps = [step]
+    if attempts == 1:
+        # A retry cannot help: the turn fails at once instead of waiting.
+        with pytest.raises((httpx.ConnectError, httpx.HTTPStatusError)):
+            await target.send(**kwargs)
+    else:
+        assert (await target.send(**kwargs)).content
+    assert len(endpoint.requests) == attempts
+    assert sleeps == waits  # never sooner than Retry-After, never over 60 s
+
+
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["http", "decision", "asr"])
+def test_own_clients_store_no_cookies(endpoint, tmp_path, index):
+    target, kwargs = _targets(tmp_path)[index]
+    reply = [{"answer": "fine"}, DECISION_REPLY, {"text": "fine"}][index]
+    endpoint.steps = [
+        httpx.Response(200, json=reply, headers={"Set-Cookie": "session=scenario-a; Path=/"})
+    ]
+
+    async def two_scenarios():
+        await target.send(**kwargs)  # its reply sets a session cookie
+        await target.send(**kwargs)  # the next scenario must not send it back
+        if hasattr(target, "headers"):
+            target.headers["Cookie"] = "app=caller"
+            await target.send(**kwargs)
+
+    asyncio.run(two_scenarios())
+    assert len(endpoint.clients) == 1
+    sent = [request.headers.get("cookie") for request in endpoint.requests]
+    assert sent[:2] == [None, None]
+    assert sent[2:] == (["app=caller"] if hasattr(target, "headers") else [])
+
+
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["http", "decision", "asr"])
+def test_retry_settings_are_checked_and_a_copy_gets_its_own_clients(endpoint, tmp_path, index):
+    for bad in (
+        {"max_retries": None},
+        {"max_retries": -1},
+        {"max_retries": 1.5},
+        {"retry_backoff": -1},
+        {"retry_backoff": float("nan")},
+    ):
+        with pytest.raises(ValueError, match=next(iter(bad))):
+            _targets(tmp_path, **bad)[index]
+
+    target, kwargs = _targets(tmp_path)[index]
+    twin = copy.copy(target)
+
+    async def both():
+        await target.send(**kwargs)
+        await twin.send(**kwargs)
+        assert len(endpoint.clients) == 2
+        await twin.aclose()  # closes only the copy's client
+        assert endpoint.clients[1][1].is_closed
+        assert not endpoint.clients[0][1].is_closed
+
+    asyncio.run(both())
 
 
 @pytest.mark.parametrize(

@@ -244,7 +244,7 @@ def test_choice_outside_the_options_is_an_error():
         _send(target)
 
 
-def test_without_a_client_one_is_created_per_request_and_closed(monkeypatch):
+def test_without_a_client_one_is_made_per_event_loop_and_closed_with_it(monkeypatch):
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, json={"answers": {"verdict": ANSWER}})
     )
@@ -258,11 +258,18 @@ def test_without_a_client_one_is_created_per_request_and_closed(monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", make_client)
     target = DecisionTarget("http://decisions.test/v1/systemone", "clef", timeout=12.5)
-    assert _send(target).content == "yes: Found guilty"
+
+    async def two_turns():
+        for _ in range(2):
+            response = await target.send(user="Was he convicted?", context=_context())
+            assert response.content == "yes: Found guilty"
+        assert not created[0][1].is_closed  # kept open between the turns
+
+    asyncio.run(two_turns())
     assert len(created) == 1
     kwargs, client = created[0]
     assert kwargs["timeout"] == 12.5
-    assert client.is_closed
+    assert client.is_closed  # closed with the loop
 
 
 # ---------------------------------------------------------------------------

@@ -32,8 +32,10 @@ Design notes:
       the first turn.
     - **Transient failures are retried** (HTTP 408, 429, 5xx but not 501,
       505 or 511, timeouts, dropped connections; ``max_retries``,
-      ``retry_backoff``, waits with up to 25% jitter), and without an injected
-      ``client`` one is kept per event loop, as in ``HTTPAppTarget``. A
+      ``retry_backoff``, waits with up to 25% jitter; not a ``Retry-After``
+      over 60 s, an unknown host, a refused connection or a certificate that
+      fails verification), and without an injected ``client`` one is kept per
+      event loop, storing no cookies, as in ``HTTPAppTarget``. A
       retried request can reach the endpoint twice, with the same body and
       headers (including the turn's ``traceparent``). A turn can take up to
       roughly ``(max_retries + 1) * timeout`` plus the waits (each at most
@@ -54,7 +56,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..context_marks import parse_documents
-from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpoint
+from ._http import (
+    LoopClients,
+    check_retry_settings,
+    copy_without_clients,
+    send_with_retries,
+    warn_if_cleartext,
+    with_endpoint,
+)
 from .base import TargetContext, TargetResponse, history_documents, history_file_uri, token_count
 
 #: Ollama's request-body cap for System One requests without images.
@@ -149,6 +158,7 @@ class DecisionTarget:
         max_retries: int = 2,
         retry_backoff: float = 0.5,
     ) -> None:
+        check_retry_settings(max_retries, retry_backoff)
         self.url = url
         warn_if_cleartext(url)
         self.model = model
@@ -300,6 +310,10 @@ class DecisionTarget:
             output_tokens=token_count(usage.get("output_tokens")),
             decision=answer,
         )
+
+    def __copy__(self) -> DecisionTarget:
+        # Without this, a shallow copy would share this target's own clients.
+        return copy_without_clients(self)
 
     async def aclose(self) -> None:
         """Close the client this target opened on the running loop; an injected one stays open."""

@@ -29,6 +29,12 @@ the whole scenario, so these targets handle two things themselves:
   A caller that drives its own loop and closes it without
   ``loop.shutdown_asyncgens()`` must ``await target.aclose()`` first, or the
   client's connections stay open until the target is collected.
+- **Endpoint provenance.** ``describe_endpoint`` records where a request went
+  (scheme, host, port, and whether the standard proxy settings route it
+  through a proxy) so an audit record can say which endpoint answered. It
+  never includes the path, query, userinfo, headers or keys.
+  ``with_endpoint`` adds it to a response's ``raw``, and ``warn_if_cleartext``
+  warns at construction about plain http to a host other than loopback.
 
 Two consequences of retrying:
 
@@ -55,12 +61,18 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import ipaddress
 import math
+import os
 import random
+import sys
 import time
+import urllib.request
+import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC
 from typing import Any
+from urllib.parse import urlsplit
 
 #: The longest a single retry waits, in seconds, whatever ``Retry-After`` asks for.
 MAX_RETRY_DELAY = 60.0
@@ -207,3 +219,78 @@ class LoopClients:
             entry = self._clients.pop(key, None)
             if entry is not None:
                 await entry[1].aclose()
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def describe_endpoint(url: str) -> dict[str, Any]:
+    """``{"scheme", "host", "port", "via_proxy"}`` for ``url``.
+
+    ``via_proxy`` follows ``urllib.request.getproxies()`` / ``proxy_bypass()``
+    (the environment's proxy variables, as urllib reads them); httpx reads
+    ``NO_PROXY`` itself and can decide otherwise for some patterns, and an
+    injected client's own proxy configuration is not visible here.
+    """
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ""
+    proxies = urllib.request.getproxies()
+    proxied = bool(proxies.get(scheme) or proxies.get("all"))
+    return {
+        "scheme": scheme,
+        "host": host,
+        "port": parts.port or _DEFAULT_PORTS.get(scheme),
+        "via_proxy": proxied and not urllib.request.proxy_bypass(host),
+    }
+
+
+_TARGETS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _caller_stacklevel() -> int:
+    """The ``stacklevel`` that points the caller's warning at the first frame outside this package.
+
+    A target built through a classmethod (``DecisionTarget.ollama``,
+    ``ASRTarget.openai``) is one frame deeper than one built directly, so a
+    fixed level would point into the library.
+    """
+    level = 1
+    frame = sys._getframe(1)
+    while frame is not None and os.path.dirname(os.path.abspath(frame.f_code.co_filename)) == _TARGETS_DIR:
+        frame = frame.f_back
+        level += 1
+    return level
+
+
+def warn_if_cleartext(url: str) -> None:
+    """Warn when ``url`` is plain http to a host other than loopback."""
+    parts = urlsplit(url)
+    if parts.scheme.lower() == "http" and not _is_loopback(parts.hostname or ""):
+        warnings.warn(
+            f"target endpoint http://{parts.hostname} uses plain http: requests "
+            "and responses to it are not encrypted",
+            UserWarning,
+            stacklevel=_caller_stacklevel(),
+        )
+
+
+def with_endpoint(raw: Any, url: str) -> dict[str, Any]:
+    """``raw`` with an ``endpoint`` block added; provider fields are never overwritten.
+
+    A dict without an ``endpoint`` key gets one; anything else is wrapped as
+    ``{"response": raw, "endpoint": ...}``.
+    """
+    endpoint = describe_endpoint(url)
+    if isinstance(raw, dict) and "endpoint" not in raw:
+        return {**raw, "endpoint": endpoint}
+    return {"response": raw, "endpoint": endpoint}

@@ -54,7 +54,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..context_marks import parse_documents
-from ._http import LoopClients, send_with_retries
+from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpoint
 from .base import TargetContext, TargetResponse, history_documents, history_file_uri, token_count
 
 #: Ollama's request-body cap for System One requests without images.
@@ -150,6 +150,7 @@ class DecisionTarget:
         retry_backoff: float = 0.5,
     ) -> None:
         self.url = url
+        warn_if_cleartext(url)
         self.model = model
         self.headers = dict(headers or {})
         if api_key:
@@ -294,7 +295,7 @@ class DecisionTarget:
         usage = usage if isinstance(usage, dict) else {}
         return TargetResponse(
             content=f"{choice}: {description}" if description else choice,
-            raw=data,
+            raw=with_endpoint(data, self.url),
             input_tokens=token_count(usage.get("input_tokens")),
             output_tokens=token_count(usage.get("output_tokens")),
             decision=answer,

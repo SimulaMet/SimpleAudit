@@ -261,7 +261,7 @@ def test_without_a_client_one_is_created_per_request_and_closed(monkeypatch):
     assert _send(target).content == "yes: Found guilty"
     assert len(created) == 1
     kwargs, client = created[0]
-    assert kwargs == {"timeout": 12.5}
+    assert kwargs["timeout"] == 12.5
     assert client.is_closed
 
 

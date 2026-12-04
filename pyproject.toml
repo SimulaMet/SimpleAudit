@@ -69,7 +69,12 @@ dev = [
 ]
 all = ["simpleaudit[plot,dev]"]
 # Audit agents hosted in OpenEnv environments (simpleaudit.targets.OpenEnvTarget).
-openenv = ["openenv>=0.10"]
+# opentelemetry-api 1.46.0 (2026-12-04) made get_logger() take only the name
+# positionally; fastapi 0.165.1's request telemetry (fastapi/telemetry/_asgi.py)
+# still passes the version and provider positionally, so OpenEnv's server returns
+# HTTP 500 on every WebSocket session. Drop the cap once fastapi passes them by
+# keyword.
+openenv = ["openenv>=0.10", "opentelemetry-api<1.46"]
 
 [project.urls]
 Homepage = "https://github.com/simulamet/simpleaudit"
@@ -95,6 +100,8 @@ target-version = ["py311", "py312", "py313"]
 testpaths = ["tests"]
 addopts = "--cov=simpleaudit --cov-report=html --cov-report=term-missing"
 asyncio_mode = "auto"
+# Tests use plain-http stub hosts; the targets' cleartext warning is expected there.
+filterwarnings = ['ignore:target endpoint http\S+ uses plain http:UserWarning']
 
 [tool.coverage.run]
 source = ["simpleaudit"]

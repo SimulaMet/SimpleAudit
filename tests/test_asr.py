@@ -46,7 +46,9 @@ async def test_bad_responses(tmp_path, payload, status):
         transport=httpx.MockTransport(lambda request: httpx.Response(status, json=payload))
     ) as client:
         with pytest.raises((ValueError, httpx.HTTPStatusError)):
-            await ASRTarget("model", client=client).send(user="", file_uri=str(audio))
+            # No backoff: the 429 is retried, then raised, without waiting.
+            target = ASRTarget("model", client=client, retry_backoff=0)
+            await target.send(user="", file_uri=str(audio))
 
 
 @pytest.mark.asyncio

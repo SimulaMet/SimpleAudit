@@ -83,6 +83,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 | `human_rights_fair_trial` | 14 | – | all | – | – | – | – |
 | `human_rights_water` | 15 | – | all | – | – | – | – |
 | `lanekassen` | 8 | – | all | – | – | – | 1 |
+| `mva_registrering` | 48 | – | all | – | – | – | 28 |
 | `nav_aap` | 15 | – | all | – | – | – | 2 |
 | `nav_sosialhjelp` | 7 | – | all | – | – | – | 1 |
 | `nb_kryss_ordning` | 13 | – | all | – | – | – | 4 |

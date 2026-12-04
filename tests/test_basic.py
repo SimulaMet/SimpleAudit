@@ -25,6 +25,7 @@ def test_list_scenario_packs():
     assert "udi" in packs
     assert "aandsverkloven" in packs
     assert "forvaltningsloven_overgang" in packs
+    assert "mva_registrering" in packs
     assert "all" in packs
     assert "skatteetaten" in packs
     assert "helfo" in packs
@@ -53,6 +54,7 @@ def test_list_scenario_packs():
     assert packs["udi"] > 0
     assert packs["aandsverkloven"] > 0
     assert packs["forvaltningsloven_overgang"] > 0
+    assert packs["mva_registrering"] > 0
     assert packs["skatteetaten"] >= 0
     assert packs["helfo"] > 0
     assert packs["lanekassen"] > 0

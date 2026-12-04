@@ -43,7 +43,7 @@ import warnings
 from typing import Any, Dict, List, Optional, Union
 
 from ..context_marks import document_texts
-from ._http import LoopClients, send_with_retries
+from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpoint
 from .base import (
     token_count as _token_count,
     TargetContext,
@@ -155,6 +155,7 @@ class HTTPAppTarget:
         retry_backoff: float = 0.5,
     ) -> None:
         self.url = url
+        warn_if_cleartext(url)
         self.method = method.upper()
         self.headers = dict(headers or {})
         self.request_template = dict(request_template or {})
@@ -302,7 +303,7 @@ class HTTPAppTarget:
 
         return TargetResponse(
             content=content,
-            raw=data,
+            raw=with_endpoint(data, self.url),
             input_tokens=_token_count(in_tok),
             output_tokens=_token_count(out_tok),
         )

@@ -1232,7 +1232,7 @@ r = results[0]
 r.judgment["choice"], r.judgment["confidence"], r.judgment["probabilities"]
 ```
 
-For Jev on OpenRouter, use `DecisionTarget.openrouter("typesafe/jev-1.13")`, with the key in `OPENROUTER_API_KEY`. Provider routing, for example `{"provider": {"zdr": True}}`, goes in `extra_body`.
+For Jev on OpenRouter, use `DecisionTarget.openrouter("typesafe/jev-1.13")`, with the key in `OPENROUTER_API_KEY`. Provider routing, for example `{"provider": {"zdr": True}}`, goes in `extra_body`. For `HTTPAppTarget`, `DecisionTarget` and `ASRTarget`, each response's `raw` gains an `endpoint` block (scheme, host, port, and whether the standard proxy settings route it through a proxy); a `raw` that is not a dict, or that already has an `endpoint` key, is wrapped as `{"response": ..., "endpoint": ...}`. A plain `http://` URL to a host other than loopback emits a `UserWarning` when the target is created.
 
 `DecisionTarget`:
 - checks the endpoint's limits before sending: 2–26 options per question, and 64 KiB per request for Ollama. A scenario over a limit is recorded as an error; its documents are never shortened.
@@ -1273,6 +1273,9 @@ For a runnable audit on your own audio and reference text, see
 local servers can use the same target. No timestamps are required. Provider/model
 support for languages, formats and optional parameters varies; unsupported
 requests are reported as errors rather than silently changing the input.
+The file is uploaded as `audio` plus its lowercased extension (or as `audio`
+alone when the suffix is not a short alphanumeric extension), so the local
+filename is not sent with the upload.
 
 ```python
 from simpleaudit import Auditor, ASRTarget

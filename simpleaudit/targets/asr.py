@@ -10,8 +10,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from ._http import LoopClients, send_with_retries
+from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpoint
 from .base import TargetContext, TargetResponse
+
+_EXTENSION = re.compile(r"\.[a-z0-9]{1,5}")
+
+
+def _upload_name(path: Path) -> str:
+    """``audio`` plus the lowercased extension; ``audio`` alone if the suffix is not an extension."""
+    suffix = path.suffix.lower()
+    return "audio" + suffix if _EXTENSION.fullmatch(suffix) else "audio"
 
 
 
@@ -63,6 +71,7 @@ class ASRTarget:
     ) -> None:
         self.model = model
         self.url = base_url.rstrip("/") + "/audio/transcriptions"
+        warn_if_cleartext(self.url)
         self.api_key = api_key
         self.timeout = timeout
         self.options = dict(options or {})
@@ -155,7 +164,8 @@ class ASRTarget:
                 self.url,
                 data=data,
                 headers=headers,
-                files={"file": (path.name, audio, mime)},
+                # Neutral name: the local filename stays local.
+                files={"file": (_upload_name(path), audio, mime)},
                 timeout=self.timeout,
             ),
             max_retries=self.max_retries,
@@ -165,7 +175,7 @@ class ASRTarget:
         payload = response.json()
         if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
             raise ValueError("Transcription response must contain a string 'text' field")
-        return TargetResponse(content=payload["text"], raw=payload)
+        return TargetResponse(content=payload["text"], raw=with_endpoint(payload, self.url))
 
     async def aclose(self) -> None:
         """Close the client this target opened on the running loop; an injected one stays open."""

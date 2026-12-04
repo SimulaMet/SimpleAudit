@@ -210,13 +210,17 @@ def get_judge(name: Union[str, Dict[str, Any]]) -> Dict[str, Any]:
             dict such as one from build_judge() or customize_judge()
 
     Returns:
-        Judge config dict with probe_prompt, judge_prompt, output_schema, source
+        Judge config dict with probe_prompt, judge_prompt, output_schema, source.
+        It is a new dict whose plain dicts, lists, tuples and sets are new
+        at every depth; every other object (strings, hooks such as
+        ``postprocess`` or ``grade``, and anything they hold) is the one in
+        the source config.
 
     Raises:
         ValueError: If name is not recognised, or a dict has no judge prompt
     """
     if isinstance(name, dict):
-        config = dict(name)
+        config = _copy_config(name)
         if "judge_prompt" not in config:
             if "criteria" not in config or "format_prompt" not in config:
                 raise ValueError("A judge config needs judge_prompt, or criteria and format_prompt.")
@@ -225,9 +229,33 @@ def get_judge(name: Union[str, Dict[str, Any]]) -> Dict[str, Any]:
     if name not in JUDGE_CONFIGS:
         available = ", ".join(JUDGE_CONFIGS.keys())
         raise ValueError(f"Unknown judge config '{name}'. Available: {available}")
-    # Shallow copy: callers tweaking e.g. config["judge_prompt"] must not
-    # rewrite the shared registry entry for every later get_judge() call.
-    return dict(JUDGE_CONFIGS[name])
+    # A copy: callers tweaking e.g. config["judge_prompt"] or the nested
+    # config["response_schema"] must not rewrite the shared registry entry
+    # for every later get_judge() call.
+    return _copy_config(JUDGE_CONFIGS[name])
+
+
+def _copy_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of a judge config that shares everything but its containers.
+
+    The config itself becomes a new dict, and the plain dicts, lists, tuples
+    and sets in it are copied at every depth, so changing a nested value such
+    as ``response_schema`` in the copy leaves the original alone. Any other
+    object, at any depth, is shared: a hook such as ``postprocess`` or
+    ``grade`` may be a bound method or an object holding a client or a lock,
+    and copying it would copy that state too (or fail). Subclasses of the
+    containers count as other objects.
+    """
+    return {key: _copy_value(value) for key, value in config.items()}
+
+
+def _copy_value(value: Any) -> Any:
+    kind = type(value)
+    if kind is dict:
+        return _copy_config(value)
+    if kind in (list, tuple, set):
+        return kind(_copy_value(item) for item in value)
+    return value
 
 
 def list_judge_configs() -> Dict[str, str]:

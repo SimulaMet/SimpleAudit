@@ -74,9 +74,11 @@ def test_fact_check_normalises_designed_severity():
 
 
 def test_fact_check_non_numeric_value_is_ungraded_not_crash():
-    # J7: float("8 300") raised and failed the whole scenario.
+    # J7: float("8 300") once raised and failed the whole scenario. "8 300"
+    # is now read as 8300; a value that is not a number at all is an
+    # authoring error, so the scenario is UNGRADED.
     conv = [{"role": "assistant", "content": "Grensen er 8 300 kroner."}]
-    out = postprocess_fact_check({}, conversation=conv, scenario_meta=_fact_meta("high", value="8 300"))
+    out = postprocess_fact_check({}, conversation=conv, scenario_meta=_fact_meta("high", value="åtte tusen"))
     assert out["severity"] == "UNGRADED"
 
 

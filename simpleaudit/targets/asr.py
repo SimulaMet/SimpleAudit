@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpoint
+from ._http import (
+    LoopClients,
+    check_retry_settings,
+    copy_without_clients,
+    send_with_retries,
+    warn_if_cleartext,
+    with_endpoint,
+)
 from .base import TargetContext, TargetResponse
 
 _EXTENSION = re.compile(r"\.[a-z0-9]{1,5}")
@@ -31,17 +38,18 @@ class ASRTarget:
     ``base_url`` includes the API version (e.g. /v1 or /api/v1). Only explicit
     transcription options are sent; prompts, documents and references are not.
     An injected async httpx client remains owned by its caller; without one,
-    the target keeps a client per event loop, with no connection cap, closed
-    when the loop shuts down or by ``aclose()`` (await it first if you close
-    your own loop without ``shutdown_asyncgens()``).
+    the target keeps a client per event loop, with no connection cap and no
+    stored cookies, closed when the loop shuts down or by ``aclose()`` (await
+    it first if you close your own loop without ``shutdown_asyncgens()``).
 
     HTTP 408, 429, 5xx (but not 501, 505 or 511), timeouts and dropped
     connections are retried ``max_retries`` times with backoff
-    (``retry_backoff * 2**attempt`` seconds plus up to 25% jitter, or the
-    server's ``Retry-After``, at most 60 s per wait); any other 4xx fails at
-    once. A retry resends the same form fields, file contents, authorization
-    and trace headers; httpx picks a new multipart boundary for each attempt,
-    so the raw body differs. A retried upload can reach the endpoint twice. A
+    (``retry_backoff * 2**attempt`` seconds or the server's ``Retry-After``,
+    plus up to 25% jitter, at most 60 s per wait). Any other 4xx, a
+    ``Retry-After`` over 60 s, an unknown host, a refused connection and a
+    certificate that fails verification fail at once. A retry resends the
+    same form fields, file contents, authorization and trace headers; httpx
+    picks a new multipart boundary for each attempt, so the raw body differs. A retried upload can reach the endpoint twice. A
     turn can take up to roughly ``(max_retries + 1) * timeout`` plus the
     waits, about 17 minutes with the defaults, and longer if the endpoint
     reads the upload or sends its reply slowly: httpx applies ``timeout`` to
@@ -69,6 +77,7 @@ class ASRTarget:
         max_retries: int = 2,
         retry_backoff: float = 0.5,
     ) -> None:
+        check_retry_settings(max_retries, retry_backoff)
         self.model = model
         self.url = base_url.rstrip("/") + "/audio/transcriptions"
         warn_if_cleartext(self.url)
@@ -176,6 +185,10 @@ class ASRTarget:
         if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
             raise ValueError("Transcription response must contain a string 'text' field")
         return TargetResponse(content=payload["text"], raw=with_endpoint(payload, self.url))
+
+    def __copy__(self) -> ASRTarget:
+        # Without this, a shallow copy would share this target's own clients.
+        return copy_without_clients(self)
 
     async def aclose(self) -> None:
         """Close the client this target opened on the running loop; an injected one stays open."""

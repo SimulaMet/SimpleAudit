@@ -7,18 +7,24 @@ the whole scenario, so these targets handle two things themselves:
 - **Retries.** ``send_with_retries`` retries the failures that are usually
   transient: HTTP 408, 429 and 5xx (except 501, 505 and 511, which a retry
   does not change), timeouts, and connections that failed or dropped. It
-  waits ``retry_backoff * 2**attempt`` seconds plus up to 25% jitter, or for
-  the server's ``Retry-After`` (seconds or an HTTP date), at most
-  ``MAX_RETRY_DELAY``. Any other 4xx is returned at once.
+  waits ``retry_backoff * 2**attempt`` seconds, or the server's
+  ``Retry-After`` (seconds or an HTTP date), plus up to 25% jitter and at
+  most ``MAX_RETRY_DELAY``. Any other 4xx, and a ``Retry-After`` longer than
+  ``MAX_RETRY_DELAY``, is returned at once. A connection that a retry cannot
+  fix (unknown host, refused, certificate that fails verification) is raised
+  at once.
 - **Connection reuse.** ``LoopClients`` keeps one ``httpx.AsyncClient`` per
   running event loop, so a target's turns share connections instead of paying
-  a TCP/TLS handshake each. The client has no connection cap, so concurrent
+  a TCP/TLS handshake each. The client stores no cookies, so a session
+  cookie set in one scenario never reaches another; a ``Cookie`` header the
+  caller sets is still sent. The client has no connection cap, so concurrent
   turns never queue for a connection. Idle connections are kept for reuse
   only when retries are on: a server may close one just as a turn reuses it,
   and with ``max_retries=0`` that turn would fail, so each turn then gets a
   new connection. A client is bound to the loop it was made on, and
   each sync ``run()`` starts a new loop, so a client is never carried over to
-  another loop. A copied or pickled target starts without clients. A client
+  another loop. A copied (``copy.copy`` or ``copy.deepcopy``) or pickled
+  target starts without clients. A client
   is closed when its loop shuts down (``asyncio.run`` and
   ``asyncio.Runner``, which sync ``run()`` uses, close async generators before
   the loop), when the target is garbage-collected while the loop runs, or by
@@ -61,10 +67,14 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import http.cookiejar
 import ipaddress
 import math
+import numbers
 import os
 import random
+import socket
+import ssl
 import sys
 import time
 import urllib.request
@@ -74,8 +84,53 @@ from datetime import UTC
 from typing import Any
 from urllib.parse import urlsplit
 
-#: The longest a single retry waits, in seconds, whatever ``Retry-After`` asks for.
+#: The longest a single retry waits, in seconds. A ``Retry-After`` that asks
+#: for longer is not retried: an earlier retry would only be refused again.
 MAX_RETRY_DELAY = 60.0
+
+#: ``getaddrinfo`` codes for a name that does not exist. ``EAI_AGAIN``, a
+#: temporary lookup failure, is not here, so it is retried.
+_UNKNOWN_HOST = frozenset(
+    code
+    for code in (getattr(socket, "EAI_NONAME", None), getattr(socket, "EAI_NODATA", None))
+    if code is not None
+)
+
+
+def check_retry_settings(max_retries: Any, retry_backoff: Any) -> None:
+    """Raise ``ValueError`` unless both are usable: a whole number and seconds, 0 or more."""
+    if (
+        isinstance(max_retries, bool)
+        or not isinstance(max_retries, numbers.Integral)
+        or max_retries < 0
+    ):
+        raise ValueError(f"max_retries must be a whole number, 0 or more, not {max_retries!r}")
+    if (
+        isinstance(retry_backoff, bool)
+        or not isinstance(retry_backoff, numbers.Real)
+        or not math.isfinite(retry_backoff)
+        or retry_backoff < 0
+    ):
+        raise ValueError(f"retry_backoff must be a number of seconds, 0 or more, not {retry_backoff!r}")
+
+
+def cannot_connect_for_good(exc: BaseException) -> bool:
+    """Did a connection fail in a way a retry cannot fix?
+
+    True when the cause is an unknown host, a refused connection or a
+    certificate that fails verification; httpx raises all three as
+    ``ConnectError``, with the original error as its cause.
+    """
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, (ConnectionRefusedError, ssl.SSLCertVerificationError)):
+            return True
+        if isinstance(cause, socket.gaierror) and cause.errno in _UNKNOWN_HOST:
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 #: Server errors that say the server cannot handle this request at all: not
@@ -89,7 +144,7 @@ def is_retryable_status(status: int) -> bool:
 
 
 def retry_after_seconds(response: Any) -> float | None:
-    """The response's ``Retry-After`` in seconds (capped), or None when absent or unusable."""
+    """The response's ``Retry-After`` in seconds, or None when absent or unusable."""
     headers = getattr(response, "headers", None)
     value = headers.get("Retry-After") if headers is not None else None
     if not value:
@@ -106,12 +161,17 @@ def retry_after_seconds(response: Any) -> float | None:
         seconds = max(when.timestamp() - time.time(), 0.0)
     if math.isnan(seconds) or seconds < 0:
         return None
-    return min(seconds, MAX_RETRY_DELAY)
+    return seconds
+
+
+def _with_jitter(seconds: float) -> float:
+    """``seconds`` plus up to 25%, so scenarios that failed together do not retry together."""
+    return min(seconds * (1 + 0.25 * random.random()), MAX_RETRY_DELAY)
 
 
 def backoff_seconds(retry_backoff: float, attempt: int) -> float:
-    """Exponential backoff with jitter, so scenarios that failed together do not retry together."""
-    return min(retry_backoff * (2**attempt) * (1 + 0.25 * random.random()), MAX_RETRY_DELAY)
+    """Exponential backoff with jitter, at most ``MAX_RETRY_DELAY``."""
+    return _with_jitter(retry_backoff * (2**attempt))
 
 
 async def send_with_retries(
@@ -122,20 +182,26 @@ async def send_with_retries(
 ) -> Any:
     """``await send()``, again after a transient failure, up to ``max_retries`` more times.
 
-    Returns the first response whose status is not retryable, or the last one
+    Returns the first response whose status is not retryable or whose
+    ``Retry-After`` asks for more than ``MAX_RETRY_DELAY``, or the last one
     once the retries are used up; the caller checks its status as before. A
-    transport error that persists is raised.
+    transport error that persists, or a connection that a retry cannot fix
+    (see ``cannot_connect_for_good``), is raised. Bad settings raise
+    ``ValueError`` before anything is sent.
     """
     import httpx
 
+    check_retry_settings(max_retries, retry_backoff)
     # Not UnsupportedProtocol or LocalProtocolError: the same request fails again.
     transient = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
     attempt = 0
     while True:
         try:
             response = await send()
-        except transient:
-            if attempt >= max_retries:
+        except transient as exc:
+            if attempt >= max_retries or (
+                isinstance(exc, httpx.ConnectError) and cannot_connect_for_good(exc)
+            ):
                 raise
             delay = backoff_seconds(retry_backoff, attempt)
         else:
@@ -146,11 +212,41 @@ async def send_with_retries(
                 or not is_retryable_status(status)
             ):
                 return response
-            delay = retry_after_seconds(response)
-            if delay is None:
+            asked = retry_after_seconds(response)
+            if asked is None:
                 delay = backoff_seconds(retry_backoff, attempt)
+            elif asked > MAX_RETRY_DELAY:
+                return response
+            else:
+                # asked <= MAX_RETRY_DELAY, so the cap only trims the jitter:
+                # never sooner than the server asked.
+                delay = _with_jitter(asked)
         await asyncio.sleep(delay)
         attempt += 1
+
+
+def _jar_that_keeps_nothing() -> http.cookiejar.CookieJar:
+    """A cookie jar whose policy accepts no domain, so a ``Set-Cookie`` reply is dropped.
+
+    A client shared by every scenario on a loop would otherwise send one
+    scenario's session cookie with the next scenario's turns. A ``Cookie``
+    header the caller sets is still sent.
+    """
+    return http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+
+
+def copy_without_clients(target: Any) -> Any:
+    """A shallow copy of ``target`` with its own ``LoopClients``, as a deepcopy or unpickle gets.
+
+    For a target's ``__copy__``: sharing the original's clients would let one
+    copy's ``aclose()`` close the other's. An injected ``client=`` is still
+    shared, since it is the caller's.
+    """
+    cls = type(target)
+    twin = cls.__new__(cls)
+    twin.__dict__.update(target.__dict__)
+    twin._own_clients = LoopClients()
+    return twin
 
 
 async def _close_with_loop(client: Any) -> AsyncIterator[None]:
@@ -180,8 +276,9 @@ class LoopClients:
         self._clients: dict[tuple[asyncio.AbstractEventLoop, bool], tuple[Any, Any]] = {}
 
     def __reduce__(self) -> tuple[Any, ...]:
-        # A client belongs to the loop it was opened on: a copy or an unpickled
-        # target starts without any (the loops and clients cannot be copied).
+        # A client belongs to the loop it was opened on: a deepcopied or
+        # unpickled target starts without any (the loops and clients cannot be
+        # copied). copy.copy goes through the target's __copy__ instead.
         return (type(self), ())
 
     async def get(self, *, timeout: float, keep_alive: bool = True) -> Any:
@@ -203,7 +300,7 @@ class LoopClients:
         limits = httpx.Limits(
             max_connections=None, max_keepalive_connections=20 if keep_alive else 0
         )
-        client = httpx.AsyncClient(timeout=timeout, limits=limits)
+        client = httpx.AsyncClient(timeout=timeout, limits=limits, cookies=_jar_that_keeps_nothing())
         keeper = _close_with_loop(client)
         self._clients[(loop, keep_alive)] = (client, keeper)
         await keeper.__anext__()  # first iteration: the loop starts tracking it

@@ -30,6 +30,19 @@ Design notes:
     - **One turn.** A decision model answers a question once; it cannot take
       part in a conversation. ``max_turns = 1`` tells the auditor to stop after
       the first turn.
+    - **Transient failures are retried** (HTTP 408, 429, 5xx but not 501,
+      505 or 511, timeouts, dropped connections; ``max_retries``,
+      ``retry_backoff``, waits with up to 25% jitter), and without an injected
+      ``client`` one is kept per event loop, as in ``HTTPAppTarget``. A
+      retried request can reach the endpoint twice, with the same body and
+      headers (including the turn's ``traceparent``). A turn can take up to
+      roughly ``(max_retries + 1) * timeout`` plus the waits (each at most
+      60 s), about 17 minutes with the defaults, and longer if the endpoint
+      sends its reply slowly: httpx applies ``timeout`` to each phase of a
+      request (connecting, sending, each read), not to the whole request.
+      ``max_retries=0`` sends each turn once, on a new connection. If you run
+      turns on a loop you close yourself without ``shutdown_asyncgens()``,
+      ``await target.aclose()`` before closing it.
 """
 
 from __future__ import annotations
@@ -41,6 +54,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..context_marks import parse_documents
+from ._http import LoopClients, send_with_retries
 from .base import TargetContext, TargetResponse, history_documents, history_file_uri, token_count
 
 #: Ollama's request-body cap for System One requests without images.
@@ -59,15 +73,22 @@ async def post_systemone(
     timeout: float = 300.0,
     max_body_bytes: int | None = None,
     too_large_hint: str = "the request is not shortened",
+    max_retries: int = 0,
+    retry_backoff: float = 0.5,
+    request_timeout: float | None = None,
 ) -> Any:
     """POST one System One request and return the decoded JSON body.
 
     Shared by :class:`DecisionTarget` and
     :class:`simpleaudit.decision_judge.DecisionJudgeClient`. A body over
     ``max_body_bytes`` raises ``ValueError`` before anything is sent; an HTTP
-    error status raises ``RuntimeError`` with the start of the response text.
+    error status raises ``RuntimeError`` with the start of the response text,
+    and a body that is not JSON raises ``ValueError`` with its start.
     ``client`` is an ``httpx.AsyncClient`` to reuse; without one, a client is
-    created and closed for this request.
+    created with ``timeout`` and closed for this request. ``request_timeout``,
+    when given, is sent with the request, overriding the client's timeout. A
+    transient failure is retried ``max_retries`` times (see
+    ``_http.send_with_retries``); 0 sends once.
     """
     payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if max_body_bytes is not None and len(payload) > max_body_bytes:
@@ -82,13 +103,23 @@ async def post_systemone(
         import httpx
 
         client = httpx.AsyncClient(timeout=timeout)
+    options = {} if request_timeout is None else {"timeout": request_timeout}
     try:
-        resp = await client.post(url, content=payload, headers=send_headers)
+        resp = await send_with_retries(
+            lambda: client.post(url, content=payload, headers=send_headers, **options),
+            max_retries=max_retries,
+            retry_backoff=retry_backoff,
+        )
         if resp.status_code >= 400:
             raise RuntimeError(
                 f"decision endpoint returned HTTP {resp.status_code}: {resp.text[:300]}"
             )
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError:
+            raise ValueError(
+                f"decision endpoint returned a body that is not JSON: {resp.text[:300]!r}"
+            ) from None
     finally:
         if owns_client:
             await client.aclose()
@@ -115,6 +146,8 @@ class DecisionTarget:
         min_options: int = 2,
         max_options: int | None = 26,
         max_body_bytes: int | None = None,
+        max_retries: int = 2,
+        retry_backoff: float = 0.5,
     ) -> None:
         self.url = url
         self.model = model
@@ -127,6 +160,9 @@ class DecisionTarget:
         self.min_options = min_options
         self.max_options = max_options
         self.max_body_bytes = max_body_bytes
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
+        self._own_clients = LoopClients()
 
     @classmethod
     def ollama(
@@ -219,19 +255,34 @@ class DecisionTarget:
         if documents is None:
             documents = history_documents(history)
         body = self.build_request(decision, user, documents)
+        client = self._client
+        request_timeout = None
+        if client is None:
+            client = await self._own_clients.get(
+                timeout=self.timeout, keep_alive=self.max_retries > 0
+            )
+            # Per request, so a changed self.timeout applies to a client made earlier.
+            request_timeout = self.timeout
         data = await post_systemone(
             self.url,
             body,
             headers={**self.headers, **(context.trace_headers if context is not None else {})},
-            client=self._client,
+            client=client,
             timeout=self.timeout,
             max_body_bytes=self.max_body_bytes,
             too_large_hint="the documents are not shortened",
+            max_retries=self.max_retries,
+            retry_backoff=self.retry_backoff,
+            request_timeout=request_timeout,
         )
 
-        answer = (data.get("answers") or {}).get(decision["id"]) if isinstance(data, dict) else None
+        answers = data.get("answers") if isinstance(data, dict) else None
+        answer = answers.get(decision["id"]) if isinstance(answers, dict) else None
         if not isinstance(answer, dict):
-            raise RuntimeError(f"decision endpoint returned no answer for {decision['id']!r}")
+            raise RuntimeError(
+                f"decision endpoint returned no answer for {decision['id']!r}: "
+                f"{json.dumps(data, ensure_ascii=False, default=str)[:300]}"
+            )
         choice = answer.get("choice")
         if choice not in decision["criteria"]:
             raise RuntimeError(
@@ -248,3 +299,7 @@ class DecisionTarget:
             output_tokens=token_count(usage.get("output_tokens")),
             decision=answer,
         )
+
+    async def aclose(self) -> None:
+        """Close the client this target opened on the running loop; an injected one stays open."""
+        await self._own_clients.aclose()

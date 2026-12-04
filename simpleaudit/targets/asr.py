@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import os
 import re
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from ._http import LoopClients, send_with_retries
 from .base import TargetContext, TargetResponse
 
 
@@ -20,7 +22,24 @@ class ASRTarget:
 
     ``base_url`` includes the API version (e.g. /v1 or /api/v1). Only explicit
     transcription options are sent; prompts, documents and references are not.
-    An injected async httpx client remains owned by its caller.
+    An injected async httpx client remains owned by its caller; without one,
+    the target keeps a client per event loop, with no connection cap, closed
+    when the loop shuts down or by ``aclose()`` (await it first if you close
+    your own loop without ``shutdown_asyncgens()``).
+
+    HTTP 408, 429, 5xx (but not 501, 505 or 511), timeouts and dropped
+    connections are retried ``max_retries`` times with backoff
+    (``retry_backoff * 2**attempt`` seconds plus up to 25% jitter, or the
+    server's ``Retry-After``, at most 60 s per wait); any other 4xx fails at
+    once. A retry resends the same form fields, file contents, authorization
+    and trace headers; httpx picks a new multipart boundary for each attempt,
+    so the raw body differs. A retried upload can reach the endpoint twice. A
+    turn can take up to roughly ``(max_retries + 1) * timeout`` plus the
+    waits, about 17 minutes with the defaults, and longer if the endpoint
+    reads the upload or sends its reply slowly: httpx applies ``timeout`` to
+    each phase of a request (connecting, sending, each read), not to the
+    whole request. ``max_retries=0`` sends each file once, on a new
+    connection.
     """
 
     max_turns = 1
@@ -39,6 +58,8 @@ class ASRTarget:
         timeout: float = 300,
         options: dict[str, Any] | None = None,
         client: Any = None,
+        max_retries: int = 2,
+        retry_backoff: float = 0.5,
     ) -> None:
         self.model = model
         self.url = base_url.rstrip("/") + "/audio/transcriptions"
@@ -46,6 +67,9 @@ class ASRTarget:
         self.timeout = timeout
         self.options = dict(options or {})
         self._client = client
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
+        self._own_clients = LoopClients()
 
     @classmethod
     def openai(cls, model: str = "whisper-1", **kwargs: Any) -> ASRTarget:
@@ -70,8 +94,6 @@ class ASRTarget:
         documents: list[str | dict[str, Any]] | None = None,
         response_format: dict[str, Any] | None = None,
     ) -> TargetResponse:
-        import httpx
-
         if file_uri is None:
             file_uri = next(
                 (
@@ -120,29 +142,31 @@ class ASRTarget:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         if context:
             headers.update(context.trace_headers)
-        client = (
-            self._client if self._client is not None else httpx.AsyncClient(timeout=self.timeout)
+        # Read off the event loop; the bytes are sent again as is on a retry.
+        audio = await asyncio.to_thread(path.read_bytes)
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        client = self._client
+        if client is None:
+            client = await self._own_clients.get(
+                timeout=self.timeout, keep_alive=self.max_retries > 0
+            )
+        response = await send_with_retries(
+            lambda: client.post(
+                self.url,
+                data=data,
+                headers=headers,
+                files={"file": (path.name, audio, mime)},
+                timeout=self.timeout,
+            ),
+            max_retries=self.max_retries,
+            retry_backoff=self.retry_backoff,
         )
-        try:
-            with path.open("rb") as audio:
-                response = await client.post(
-                    self.url,
-                    data=data,
-                    headers=headers,
-                    files={
-                        "file": (
-                            path.name,
-                            audio,
-                            mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                        )
-                    },
-                    timeout=self.timeout,
-                )
-            response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
-                raise ValueError("Transcription response must contain a string 'text' field")
-            return TargetResponse(content=payload["text"], raw=payload)
-        finally:
-            if self._client is None:
-                await client.aclose()
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+            raise ValueError("Transcription response must contain a string 'text' field")
+        return TargetResponse(content=payload["text"], raw=payload)
+
+    async def aclose(self) -> None:
+        """Close the client this target opened on the running loop; an injected one stays open."""
+        await self._own_clients.aclose()

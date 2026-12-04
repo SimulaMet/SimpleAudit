@@ -17,7 +17,10 @@ ERROR result that says what actually happened instead of a bare ``TypeError``.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import Any, Dict, List, Optional, Tuple
+
+from .failures import own_http_status
 
 
 class ProviderResponseError(RuntimeError):
@@ -71,6 +74,137 @@ def wrap_client_exception(exc: BaseException) -> BaseException:
         wrapped.__cause__ = exc
         return wrapped
     return exc
+
+
+#: HTTP statuses that mean the request itself is wrong (bad request or
+#: context length, auth, permission, unknown model, unprocessable input).
+#: Sending it again gets the same answer, so it is not retried. Every other
+#: status -- 408, 409, 429, 5xx -- and a failure with no status (connection
+#: reset, timeout) may succeed on a later attempt.
+_PERMANENT_STATUS_CODES = frozenset({400, 401, 403, 404, 422})
+
+#: Exception class names the openai and anthropic SDKs (and any-llm's unified
+#: exceptions) use for those permanent failures. Matched by name, anywhere in
+#: the class hierarchy, so neither SDK has to be imported here.
+_PERMANENT_ERROR_NAMES = frozenset({
+    "AuthenticationError",
+    "PermissionDeniedError",
+    "BadRequestError",
+    "NotFoundError",
+    "UnprocessableEntityError",
+    # any-llm's unified exceptions (ANY_LLM_UNIFIED_EXCEPTIONS=1)
+    "InvalidRequestError",
+    "ModelNotFoundError",
+    "ContextLengthExceededError",
+    "MissingApiKeyError",
+})
+
+#: Provider error codes that arrive with a "permanent" status but are known to
+#: clear on a retry. Groq answers 400 ``json_validate_failed`` when the model
+#: happened to emit JSON that misses the requested schema; a second sample
+#: usually passes, and the judge always asks for a schema.
+_TRANSIENT_ERROR_CODES = frozenset({"json_validate_failed"})
+
+#: Class names that mean "slow down" whatever status they arrive with (any-llm
+#: can classify a rate limit from the message while the provider sent 400).
+_TRANSIENT_ERROR_NAMES = frozenset({"RateLimitError"})
+
+#: How many wrapped exceptions (any-llm's ``original_exception``, a
+#: ``raise ... from`` cause) are looked through.
+_MAX_WRAPPED = 5
+
+
+def _wrapped_exception(exc: BaseException) -> Optional[BaseException]:
+    """The exception ``exc`` wraps: ``original_exception``, else ``__cause__``."""
+    original = getattr(exc, "original_exception", None) or exc.__cause__
+    return original if isinstance(original, BaseException) and original is not exc else None
+
+
+def _error_codes(exc: BaseException) -> Iterator[Any]:
+    """The provider error codes ``exc`` carries.
+
+    ``exc.code``, the error body's ``code`` and, behind a gateway, the
+    upstream provider's own code. OpenRouter puts the HTTP status in the
+    body's ``code`` (so the openai SDK's ``exc.code`` is "400") and the
+    upstream code in ``metadata.provider_code`` and in ``metadata.raw``, the
+    upstream error body as JSON text.
+    """
+    yield getattr(exc, "code", None)
+    body = getattr(exc, "body", None)
+    if not isinstance(body, dict):
+        return
+    # The openai SDK keeps the error object as the body; anthropic keeps the
+    # whole payload, with the error object under "error".
+    error = body.get("error")
+    if not isinstance(error, dict):
+        error = body
+    yield error.get("code")
+    metadata = error.get("metadata")
+    if not isinstance(metadata, dict):
+        return
+    yield metadata.get("provider_code")
+    raw = metadata.get("raw")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return
+    if isinstance(raw, dict):
+        upstream = raw.get("error")
+        yield (upstream if isinstance(upstream, dict) else raw).get("code")
+
+
+def _has_transient_code(exc: BaseException) -> bool:
+    """Whether ``exc``, or an exception it wraps, carries a transient error code.
+
+    any-llm's unified exceptions copy the SDK's ``code`` ("400" through
+    OpenRouter) but not its body, so the wrapped SDK exception is read too.
+    """
+    item: Optional[BaseException] = exc
+    for _ in range(_MAX_WRAPPED + 1):
+        if item is None:
+            return False
+        codes = _error_codes(item)
+        if any(isinstance(code, str) and code in _TRANSIENT_ERROR_CODES for code in codes):
+            return True
+        item = _wrapped_exception(item)
+    return False
+
+
+def is_retryable(exc: BaseException) -> bool:
+    """Whether a failed provider call is worth sending again.
+
+    An explicit ``retryable`` attribute decides (``ProviderResponseError``
+    and ``EmptyResponseError`` set one). Otherwise an HTTP status decides,
+    and without one the exception's class name: bad requests, auth and
+    permission errors, unknown models and unprocessable input fail the same
+    way every time, so retrying them only delays the error and spends quota.
+    Anything unrecognised is retried.
+    """
+    return _is_retryable(exc, depth=0)
+
+
+def _is_retryable(exc: BaseException, depth: int) -> bool:
+    explicit = getattr(exc, "retryable", None)
+    if isinstance(explicit, bool):
+        return explicit
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if names & _TRANSIENT_ERROR_NAMES or _has_transient_code(exc):
+        return True
+    # Read as failures.build_failure reads it, but from this exception only:
+    # a status-less wrapper is judged by what it wraps (below), and an error
+    # raised while handling another (__context__) is not.
+    status = own_http_status(exc)
+    if status is not None:
+        return status not in _PERMANENT_STATUS_CODES
+    # Without a status, a wrapper's class may only be a guess from the message
+    # (any-llm's unified exceptions call anything mentioning "invalid" an
+    # InvalidRequestError, a truncated JSON body included): judge the
+    # exception it wraps instead.
+    original = _wrapped_exception(exc)
+    if original is not None and depth < _MAX_WRAPPED:
+        return _is_retryable(original, depth + 1)
+    return not names & _PERMANENT_ERROR_NAMES
 
 
 def _get(obj: Any, key: str) -> Any:

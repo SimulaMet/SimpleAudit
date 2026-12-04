@@ -49,24 +49,40 @@ def _as_status(value: Any) -> Optional[int]:
     return None
 
 
+def own_http_status(exc: BaseException) -> Optional[int]:
+    """HTTP status ``exc`` itself exposes (not its causes), else None.
+
+    Read from the exception (``status_code``; aiohttp's ``status``;
+    google-genai's int ``code``, whose ``status`` is a string such as
+    "INVALID_ARGUMENT"), then from its ``response`` (httpx ``status_code``,
+    aiohttp ``status``). Only an int from 100 to 599 counts, so a string code
+    (openai's "invalid_api_key" or "400") and Ollama's ``status_code=-1`` are
+    not statuses.
+    """
+    for attr in ("status_code", "status", "http_status", "code"):
+        status = _as_status(getattr(exc, attr, None))
+        if status is not None:
+            return status
+    response = getattr(exc, "response", None)
+    if response is not None:
+        for attr in ("status_code", "status"):
+            status = _as_status(getattr(response, attr, None))
+            if status is not None:
+                return status
+    return None
+
+
 def http_status_of(exc: BaseException) -> Optional[int]:
     """HTTP status the exception (or its cause chain) exposes, else None."""
     for item in _chain(exc):
-        for attr in ("status_code", "status", "http_status", "code"):
-            status = _as_status(getattr(item, attr, None))
-            if status is not None:
-                return status
-        response = getattr(item, "response", None)
-        if response is not None:
-            for attr in ("status_code", "status"):
-                status = _as_status(getattr(response, attr, None))
-                if status is not None:
-                    return status
+        status = own_http_status(item)
+        if status is not None:
+            return status
     return None
 
 
 def _kind_from_type(exc: BaseException) -> str:
-    # Local import: provider_errors is independent of this module.
+    # Local import: provider_errors imports this module.
     from .provider_errors import ProviderResponseError
 
     for item in _chain(exc):

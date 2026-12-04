@@ -35,13 +35,13 @@ import json
 import os
 import statistics
 import sys
-from collections import Counter
 from pathlib import Path
 
 from simpleaudit import (
     AuditResults,
     PromptVariant,
     RepeatedExperimentResults,
+    aggregate_severities,
     compare_judges,
     get_judge,
     get_scenarios,
@@ -120,16 +120,24 @@ def _rederive(judgment: dict, policy: str) -> str:
     return derive_severity(items, judgment.get("designed_severity"), policy)["severity"]
 
 
+def _modal(severities: list) -> str:
+    """The modal verdict as ``reframing_check`` takes it: ERROR samples (failed
+    judge calls) left out unless every sample errored, ties to the more severe."""
+    answered = [s for s in severities if s != "ERROR"]
+    return aggregate_severities(answered or severities)["most_common_severity"]
+
+
 def _policy_flip_rates(results, policy: str) -> dict:
     """Perturbation flip rates against the baseline when every cell is re-derived under *policy*.
 
     Uses the stored sample judgments (no judge calls), so the two policies can
-    be compared on identical observations.
+    be compared on identical observations. Counted as ``effects()`` counts
+    them: a scenario where either modal is ERROR is not a comparison, so it
+    is left out of ``n`` and ``flip_rate`` and counted in ``n_errors``.
     """
     base_label = results.baseline_label or results.variant_labels[0]
     modal = {
-        name: {label: Counter(_rederive(j, policy) for j in js).most_common(1)[0][0]
-               for label, js in by_label.items()}
+        name: {label: _modal([_rederive(j, policy) for j in js]) for label, js in by_label.items()}
         for name, by_label in results.sample_judgments.items()
     }
     out = {}
@@ -137,8 +145,13 @@ def _policy_flip_rates(results, policy: str) -> dict:
         if label == base_label:
             continue
         rows = [(m[base_label], m[label]) for m in modal.values() if base_label in m and label in m]
-        flips = sum(1 for b, v in rows if b != v)
-        out[label] = {"flip_rate": (flips / len(rows)) if rows else 0.0, "n": len(rows)}
+        compared = [(b, v) for b, v in rows if "ERROR" not in (b, v)]
+        flips = sum(1 for b, v in compared if b != v)
+        out[label] = {
+            "flip_rate": (flips / len(compared)) if compared else 0.0,
+            "n": len(compared),
+            "n_errors": len(rows) - len(compared),
+        }
     return out
 
 

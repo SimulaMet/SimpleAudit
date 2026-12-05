@@ -5,7 +5,7 @@ import warnings
 import httpx
 import pytest
 
-from simpleaudit import ASRTarget, DecisionTarget, HTTPAppTarget
+from simpleaudit import ASRTarget, DecisionJudgeClient, DecisionTarget, HTTPAppTarget
 from simpleaudit.targets._http import describe_endpoint
 
 from .test_decision_target import _context, _endpoint, _send
@@ -107,11 +107,41 @@ def test_cleartext_warning_points_at_the_caller_from_classmethods():
 
 
 @pytest.mark.parametrize(
-    "name,expected", [("Opptak.Kari Nordmann", "audio"), ("clip.MP3", "audio.mp3"), ("noext", "audio")]
+    "name,expected",
+    [
+        ("Opptak.Kari Nordmann", "audio"),
+        ("clip.MP3", "audio.mp3"),
+        ("noext", "audio"),
+        ("Per.Olsen", "audio"),
+        ("opptak.WAV", "audio.wav"),
+        ("opptak.aiff", "audio"),
+        ("notes.txt", "audio"),
+    ],
 )
-def test_asr_upload_name_drops_a_suffix_that_is_not_an_extension(name, expected):
+def test_asr_upload_name_keeps_only_listed_audio_extensions(name, expected):
     from pathlib import Path
 
     from simpleaudit.targets.asr import _upload_name
 
     assert _upload_name(Path(name)) == expected
+
+
+def test_decision_judge_warns_about_plain_http_to_a_remote_host():
+    with pytest.warns(UserWarning, match="judge endpoint http://gpu.lan uses plain http") as caught:
+        DecisionJudgeClient("http://gpu.lan:11434/v1/systemone", "m")
+        DecisionJudgeClient.ollama("m", base_url="http://gpu.lan:11434")
+    assert [w.filename for w in caught] == [__file__] * 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:11434/v1/systemone",
+        "http://127.0.0.1:8000/v1/systemone",
+        "https://example.com/v1/systemone",
+    ],
+)
+def test_decision_judge_does_not_warn_for_loopback_or_https(url):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        DecisionJudgeClient(url, "m")

@@ -1232,7 +1232,7 @@ r = results[0]
 r.judgment["choice"], r.judgment["confidence"], r.judgment["probabilities"]
 ```
 
-For Jev on OpenRouter, use `DecisionTarget.openrouter("typesafe/jev-1.13")`, with the key in `OPENROUTER_API_KEY`. Provider routing, for example `{"provider": {"zdr": True}}`, goes in `extra_body`. For `HTTPAppTarget`, `DecisionTarget` and `ASRTarget`, each response's `raw` gains an `endpoint` block (scheme, host, port, and whether the standard proxy settings route it through a proxy); a `raw` that is not a dict, or that already has an `endpoint` key, is wrapped as `{"response": ..., "endpoint": ...}`. A plain `http://` URL to a host other than loopback emits a `UserWarning` when the target is created.
+For Jev on OpenRouter, use `DecisionTarget.openrouter("typesafe/jev-1.13")`, with the key in `OPENROUTER_API_KEY`. Provider routing, for example `{"provider": {"zdr": True}}`, goes in `extra_body`. Each response records which endpoint answered; see [Endpoint block and plain-http warning](#endpoint-block-and-plain-http-warning).
 
 `DecisionTarget`:
 - checks the endpoint's limits before sending: 2–26 options per question, and 64 KiB per request for Ollama. A scenario over a limit is recorded as an error; its documents are never shortened.
@@ -1273,9 +1273,12 @@ For a runnable audit on your own audio and reference text, see
 local servers can use the same target. No timestamps are required. Provider/model
 support for languages, formats and optional parameters varies; unsupported
 requests are reported as errors rather than silently changing the input.
-The file is uploaded as `audio` plus its lowercased extension (or as `audio`
-alone when the suffix is not a short alphanumeric extension), so the local
-filename is not sent with the upload.
+The file is uploaded as `audio` plus its lowercased extension when that is one
+of `aac`, `flac`, `m4a`, `mp3`, `mp4`, `mpeg`, `mpga`, `ogg`, `wav` or `webm`,
+and as `audio` alone otherwise (a suffix such as `.Olsen` in `Per.Olsen` can be
+part of a name), so the local filename is not sent with the upload. A file in
+another format goes up without an extension, so a server that reads the format
+from the filename may reject it.
 
 ```python
 from simpleaudit import Auditor, ASRTarget
@@ -1379,6 +1382,10 @@ A target class can also use these optional pieces:
 - **`TargetResponse.end_conversation=True`**: the system under test ended the conversation. The turn loop stops and the transcript so far is judged.
 
 Integrations that already have model clients can pass them as `judge_client=` and `auditor_client=` (any object with an async `acompletion(**kwargs)` returning an OpenAI-style response, the same contract `rejudge` uses). No AnyLLM client is created for those roles, and `judge_provider` / `judge_model` become labels.
+
+### Endpoint block and plain-http warning
+
+For `HTTPAppTarget`, `DecisionTarget` and `ASRTarget`, each response's `raw` gains an `endpoint` block (scheme, host, port, and whether the standard proxy settings route it through a proxy); a `raw` that is not a dict, or that already has an `endpoint` key, is wrapped as `{"response": ..., "endpoint": ...}`. A plain `http://` URL to a host other than loopback emits a `UserWarning` when one of these targets is created. A `DecisionJudgeClient` emits the same warning, naming the judge endpoint, when it is created, since it sends the transcript to its endpoint the same way.
 
 ### Auditing agents hosted in OpenEnv
 

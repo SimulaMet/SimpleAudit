@@ -255,29 +255,40 @@ def describe_endpoint(url: str) -> dict[str, Any]:
 
 
 _TARGETS_DIR = os.path.dirname(os.path.abspath(__file__))
+#: Files outside this package that call ``warn_if_cleartext`` for their own client.
+_OTHER_CALLER_FILES = frozenset({os.path.join(os.path.dirname(_TARGETS_DIR), "decision_judge.py")})
+
+
+def _in_library(filename: str) -> bool:
+    path = os.path.abspath(filename)
+    return os.path.dirname(path) == _TARGETS_DIR or path in _OTHER_CALLER_FILES
 
 
 def _caller_stacklevel() -> int:
-    """The ``stacklevel`` that points the caller's warning at the first frame outside this package.
+    """The ``stacklevel`` that points the caller's warning at the first frame outside the library.
 
-    A target built through a classmethod (``DecisionTarget.ollama``,
-    ``ASRTarget.openai``) is one frame deeper than one built directly, so a
-    fixed level would point into the library.
+    A target or decision judge built through a classmethod
+    (``DecisionTarget.ollama``, ``ASRTarget.openai``,
+    ``DecisionJudgeClient.ollama``) is one frame deeper than one built
+    directly, so a fixed level would point into the library.
     """
     level = 1
     frame = sys._getframe(1)
-    while frame is not None and os.path.dirname(os.path.abspath(frame.f_code.co_filename)) == _TARGETS_DIR:
+    while frame is not None and _in_library(frame.f_code.co_filename):
         frame = frame.f_back
         level += 1
     return level
 
 
-def warn_if_cleartext(url: str) -> None:
-    """Warn when ``url`` is plain http to a host other than loopback."""
+def warn_if_cleartext(url: str, role: str = "target") -> None:
+    """Warn when ``url`` is plain http to a host other than loopback.
+
+    ``role`` names the sender in the message: ``"target"`` or ``"judge"``.
+    """
     parts = urlsplit(url)
     if parts.scheme.lower() == "http" and not _is_loopback(parts.hostname or ""):
         warnings.warn(
-            f"target endpoint http://{parts.hostname} uses plain http: requests "
+            f"{role} endpoint http://{parts.hostname} uses plain http: requests "
             "and responses to it are not encrypted",
             UserWarning,
             stacklevel=_caller_stacklevel(),

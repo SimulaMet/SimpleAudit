@@ -13,13 +13,22 @@ from urllib.parse import unquote, urlparse
 from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpoint
 from .base import TargetContext, TargetResponse
 
-_EXTENSION = re.compile(r"\.[a-z0-9]{1,5}")
+#: Upload extensions kept in the neutral filename: the formats OpenAI lists for
+#: ``POST /audio/transcriptions`` (flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav,
+#: webm) and the common formats in OpenRouter's speech-to-text guide (adds aac).
+_AUDIO_EXTENSIONS = frozenset(
+    {".aac", ".flac", ".m4a", ".mp3", ".mp4", ".mpeg", ".mpga", ".ogg", ".wav", ".webm"}
+)
 
 
 def _upload_name(path: Path) -> str:
-    """``audio`` plus the lowercased extension; ``audio`` alone if the suffix is not an extension."""
+    """``audio`` plus the lowercased extension if it is a listed audio format, else ``audio``.
+
+    A suffix outside :data:`_AUDIO_EXTENSIONS` may be part of a name
+    (``Per.Olsen``), so it is not uploaded.
+    """
     suffix = path.suffix.lower()
-    return "audio" + suffix if _EXTENSION.fullmatch(suffix) else "audio"
+    return "audio" + suffix if suffix in _AUDIO_EXTENSIONS else "audio"
 
 
 

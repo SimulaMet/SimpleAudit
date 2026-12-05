@@ -121,7 +121,7 @@ class Target(Protocol):
 #: The engine's own keys beside ``role`` and ``content`` on history turns (see
 #: ``Target.send``). None of them is input for the system under test, and
 #: documents carry evaluation-only marks.
-ENGINE_MARKERS = ("documents", "file_uri", "decision", "tool_events")
+ENGINE_MARKERS = ("documents", "file_uri", "decision", "tool_events", "endpoint")
 
 
 def plain_history(

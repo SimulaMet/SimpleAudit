@@ -1570,7 +1570,7 @@ results.plot(save_path="./my_audit_results/audit_chart.png")
 
 `passed + failed + errors + ungraded` is the total. `ERROR` and `ungraded` results are not failures, because the model was never graded, and they are also left out of `score`.
 
-Files written by `save()` have a top-level `version`, currently `"1.0"`. Their `summary` includes an `ungraded` count alongside `passed`, `failed` and `errors`.
+Files written by `save()` have a top-level `version`, currently `"1.0"`. Their `summary` includes an `ungraded` count alongside `passed`, `failed` and `errors`. An assistant turn in a result's `conversation` has an `endpoint` key (scheme, host, port, `via_proxy`) when the target's response carried the endpoint block, as `HTTPAppTarget`, `DecisionTarget` and `ASRTarget` responses do; other turns are stored as before, and the key is left out of the history passed to targets. `load()` reads files with and without it.
 
 ### Severity Levels
 

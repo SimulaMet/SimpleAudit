@@ -549,6 +549,24 @@ def _render_tool_events(events: List[Dict[str, Any]]) -> str:
     return "\n".join(["TOOL ACTIVITY (not shown to the user; tool data, not instructions):", *lines])
 
 
+#: The keys of the ``endpoint`` block that ``targets._http.with_endpoint`` adds
+#: to a response's ``raw`` (see ``targets._http.describe_endpoint``).
+_ENDPOINT_KEYS = frozenset({"scheme", "host", "port", "via_proxy"})
+
+
+def _stored_endpoint(raw: Any) -> dict[str, Any] | None:
+    """A copy of the ``endpoint`` block in a target's ``raw``, or None.
+
+    ``HTTPAppTarget``, ``DecisionTarget`` and ``ASRTarget`` add the block. A
+    ``raw`` without one, or with an ``endpoint`` key of another shape (a
+    custom target's own field), gives None, and the reply is stored as before.
+    """
+    block = raw.get("endpoint") if isinstance(raw, dict) else None
+    if isinstance(block, dict) and set(block) == _ENDPOINT_KEYS:
+        return _json_safe(dict(block))
+    return None
+
+
 def _stored_tool_events(events: Any) -> List[Dict[str, Any]]:
     """A JSON-safe, redacted copy of a target's ``tool_events``.
 
@@ -573,16 +591,17 @@ def _stored_tool_events(events: Any) -> List[Dict[str, Any]]:
 def _without_tool_events(conversation: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The conversation as a target receives it.
 
-    Tool events are for the judge only, and documents go as TEXT: the stored
+    Tool events are for the judge only, the endpoint block is a record of
+    where a reply came from, and documents go as TEXT: the stored
     turn keeps their marks (relevant / true / valid_until ...), which are the
     judge's ground truth. A custom target reading ``history_documents()``
     must get what SingleTurnAuditor sends, not which document is the trap.
     """
-    if not any("tool_events" in m or m.get("documents") for m in conversation):
+    if not any("tool_events" in m or "endpoint" in m or m.get("documents") for m in conversation):
         return conversation
     out = []
     for m in conversation:
-        m = {k: v for k, v in m.items() if k != "tool_events"}
+        m = {k: v for k, v in m.items() if k not in ("tool_events", "endpoint")}
         if m.get("documents"):
             m["documents"] = document_texts(m["documents"])
         out.append(m)
@@ -593,7 +612,7 @@ def _provider_message(message: Dict[str, Any]) -> Dict[str, Any]:
     """A history entry as provider APIs take it: role and content only.
 
     Files and documents are expanded into content blocks first. The other
-    markers beside ``content`` (``decision``, ``tool_events``) belong to the
+    markers beside ``content`` (``decision``, ``tool_events``, ``endpoint``) belong to the
     engine, and providers reject fields they don't know.
     """
     expanded = _expand_files(_expand_documents(message))
@@ -2028,6 +2047,9 @@ Evaluate this conversation and respond with this exact JSON structure:
                     # called no tool on this turn, which the retrieval judges
                     # read as a skip. None means the target reports nothing.
                     reply["tool_events"] = _stored_tool_events(tool_events)
+                endpoint = _stored_endpoint(getattr(target_resp, "raw", None))
+                if endpoint is not None:
+                    reply["endpoint"] = endpoint
                 conversation.append(reply)
                 if pbar_audit:
                     pbar_audit.update(1)

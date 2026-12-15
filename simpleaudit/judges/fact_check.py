@@ -300,17 +300,46 @@ def _value_of(m: re.Match[str]) -> float:
     return float(f"{whole}.{frac}" if frac else whole)
 
 
+# A declared value written with one full stop or comma before exactly three
+# digits: "8.300" is 8300 in Norwegian text and 8.3 to Python, "1.250" is as
+# likely the decimal 1.25, and "8,300" is 8.3 in Norwegian and 8300 in English.
+# A first group of zero is not ambiguous ("0.125"), and neither is a second
+# separator ("1.234.567"). A minus sign changes nothing: "-1.250" has the
+# same two readings.
+_AMBIGUOUS_DECLARED = re.compile(r"(?P<sign>-?)(?P<whole>[1-9]\d{0,2})[.,](?P<digits>\d{3})")
+
+
+def _ambiguous_declared(value: Any) -> Optional[str]:
+    """Why a declared ``value`` cannot be read, when it has two readings; else None.
+
+    A wrong guess grades a correct answer ``wrong`` at the scenario's full
+    severity, so such a value is not read at all. The reason names both
+    readings and how to write either one.
+    """
+    m = _AMBIGUOUS_DECLARED.fullmatch(value.strip()) if isinstance(value, str) else None
+    if m is None:
+        return None
+    sign, whole, digits = m.group("sign", "whole", "digits")
+    grouped = f"{sign}{whole}{digits}"
+    decimal = f"{sign}{whole}.{digits}".rstrip("0").rstrip(".")
+    reason = (f"declared value {value.strip()!r} can be read as {grouped} or as {decimal}; "
+              f"write it as a number ({grouped} or {decimal})")
+    # A negative figure in groups ("-1 250") is not read as a number at all.
+    return reason if sign else reason + f" or with a space between the groups (\"{whole} {digits}\")"
+
+
 def _declared_value(value: Any) -> Optional[float]:
     """A fact's declared ``value`` as a number, or None when it is not one.
 
     A string is read as the answer reader reads a figure, the whole string
-    one figure ("8 300", "8.300" and "8300" are 8300, "8,5" is 8.5), and
-    failing that as Python reads a number. A string whose first group is
+    one figure ("8 300", "1.234.567" and "8300" are integers, "8,5" is 8.5),
+    and failing that as Python reads a number. A string whose first group is
     zero is read only as Python reads it: no integer is written "0.125", so
-    that is the decimal 0.125, not 125. A bool, NaN or infinity is not a
-    declared value.
+    that is the decimal 0.125, not 125. A string with two readings ("8.300",
+    "8,300", see ``_ambiguous_declared``) is not read. A bool, NaN or
+    infinity is not a declared value.
     """
-    if isinstance(value, bool):
+    if isinstance(value, bool) or _ambiguous_declared(value):
         return None
     try:
         m = _NUM_RE.fullmatch(value.strip()) if isinstance(value, str) else None
@@ -828,8 +857,9 @@ def classify_fact(answer: str, fact: Dict[str, Any], *,
     the sentences instead of the anchors. Forseti 3c found that it does not
     help, so it is kept only as an opt-in.
 
-    A declared ``value`` that is not a number gives ``UNGRADED`` with the
-    reason, not an exception.
+    A declared ``value`` that is not a number, or a string that can be read
+    as two numbers ("8.300"), gives ``UNGRADED`` with the reason, not an
+    exception.
     """
     turns = _assistant_turns(answer, conversation)
     units = units_for(fact)
@@ -837,7 +867,8 @@ def classify_fact(answer: str, fact: Dict[str, Any], *,
     if expected is None:
         # An authoring error in the pack, not a wrong answer.
         return {"outcome": UNGRADED,
-                "reason": f"declared value {fact.get('value')!r} is not a number",
+                "reason": (_ambiguous_declared(fact.get("value"))
+                           or f"declared value {fact.get('value')!r} is not a number"),
                 "values": [], "hedged": False, "n_sentences": 0}
     anchors, anchor_source = anchors_for(fact)
     if not turns:

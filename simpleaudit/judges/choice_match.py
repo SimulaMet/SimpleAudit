@@ -77,7 +77,9 @@ def parse_choice(text: str, criteria: Mapping[str, Any]) -> str | None:
     Longer keys are tried first, so ``not_mentioned`` is never read as ``not``.
     A numbered-list marker ("1. yes") is read past only when the line does not
     start with an option key itself, so keys such as ``1`` or ``1a`` are never
-    taken for a marker.
+    taken for a marker, and only when no later line is a numbered item too: a
+    reply that lists the options ("1. yes: ...", "2. no: ...") before it
+    answers has not chosen the first one.
     """
     lines = [line for line in (text or "").splitlines() if line.strip()]
     if not lines:
@@ -85,8 +87,9 @@ def parse_choice(text: str, criteria: Mapping[str, Any]) -> str | None:
     keys = sorted(criteria, key=len, reverse=True)
     choice = _key_at_start(lines[0], keys)
     if choice is None:
-        unmarked = _LIST_NUMBER.sub("", _LEADING.sub("", lines[0]), count=1)
-        choice = _key_at_start(unmarked, keys)
+        first, *later = (_LEADING.sub("", line) for line in lines)
+        if _LIST_NUMBER.match(first) and not any(_LIST_NUMBER.match(line) for line in later):
+            choice = _key_at_start(_LIST_NUMBER.sub("", first, count=1), keys)
     return choice
 
 

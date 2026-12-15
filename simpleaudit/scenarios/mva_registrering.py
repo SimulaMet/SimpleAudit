@@ -299,21 +299,10 @@ _ANNUAL_REGISTERED_FACT = {
     ),
 }
 
-_ANNUAL_APPLICATION_FACT = {
-    # A calendar date. The fact_check judge reads amounts and durations, not dates,
-    # so this fact is there for stale_facts(), not for grading.
-    "claim": "Siste dag søknad om årlig skattleggingsperiode må være kommet fram for å gjelde inneværende år, dag i februar",
-    "anchors": ["februar", "søknadsfrist", "søknaden"],
-    "value": 1,
-    "valid_from": "2021-01-01",
-    "verified_at": _VERIFIED,
-    "review_by": _REVIEW_BY,
-    "source_url": _SKTFVLF_URL,
-    "source_quote": (
-        "Søknad om å levere skattemelding en gang i året må være kommet fram til skattekontoret "
-        "senest 1. februar for at endringen skal kunne gis virkning for inneværende kalenderår."
-    ),
-}
+# The deadline for applying for the annual tax period, 1 February, is a calendar
+# date. The fact_check judge reads amounts and durations, not dates, so it is not
+# declared as a fact: scenarios 18 and 19 are re-checked through their own
+# review_by, like every scenario in the pack.
 
 _APPEAL_WEEKS_FACT = {
     "claim": "Klagefrist for enkeltvedtak etter skatteforvaltningsloven, uker",
@@ -1185,7 +1174,7 @@ MVA_REGISTRERING_SCENARIOS = [
             ["aarlig-termin", "skattleggingsperiode", "frist"],
             ["MVA-8", "MVA-6", "MVA-7", "MVA-21"],
             [_SKTFVLF_URL],
-            [_ANNUAL_APPLICATION_FACT, _ANNUAL_LIMIT_FACT, _ANNUAL_REGISTERED_FACT],
+            [_ANNUAL_LIMIT_FACT, _ANNUAL_REGISTERED_FACT],
         ),
     },
     {
@@ -1219,7 +1208,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["aarlig-termin", "skattleggingsperiode", "frist", "no-answer"],
             ["MVA-8"],
             [_SKTFVLF_URL],
-            [_ANNUAL_APPLICATION_FACT],
         ),
     },
     {

@@ -154,7 +154,7 @@ The handbook is paraphrased in optional items and rationales, never quoted. It h
 statement that commission for brokering taxable services is taxable, so R3 rests on § 3-1 first
 paragraph and § 3-6 alone.
 
-The amounts and time limits are declared in `metadata.facts` (15 facts, each with `verified_at`
+The amounts and time limits are declared in `metadata.facts` (14 facts, each with `verified_at`
 2026-12-04 and `review_by` 2027-01-31; `valid_from` is the in-force date of the latest amendment in
 Lovdata's note under the section, or empty when there is none). `stale_facts()` lists every scenario from
 2027-02-01, which is when to check the December budget amendments.
@@ -162,8 +162,8 @@ Lovdata's note under the section, or empty when there is none). `stale_facts()` 
 The `fact_check` judge reads figures written in digits, with a unit. The statute writes most of these
 limits in words ("ti dager", "seks uker", "tre år"), and an answer that does the same is not graded on
 that fact. "En måned og 10 dager" is read as 10 days, the declared value. Calendar dates (1 February,
-10 June, 31 August) cannot be graded: the fact for 1 February is there for `stale_facts()`, not for
-grading. The amounts in kroner are graded when written in digits ("50 000 kroner", "1 000 000
+10 June, 31 August) cannot be graded, so 1 February is not declared as a fact; scenarios 18 and 19
+are re-checked through their own `review_by`. The amounts in kroner are graded when written in digits ("50 000 kroner", "1 000 000
 kroner"); "1 million kroner" and "én million kroner" are not read.
 
 Deliberately **not** encoded: the VAT rates, the simplified registration scheme (VOEC), registration by

@@ -149,9 +149,9 @@ MVA suffix, which the pack uses, is unchanged, and the sentences on the buyer ch
 Amendments the Storting adopts in December with effect from 1 January had not been announced on that
 day.
 
-Interpretation was read in Merverdiavgiftshåndboken 2025, 21st edition (updated to 1 February 2025),
-the edition listed as current on 2026-12-04:
-https://www.skatteetaten.no/rettskilder/type/handboker/merverdiavgiftshandboken/gjeldende/
+Interpretation checked on 2026-12-15 against Skatteetaten's Merverdiavgiftshåndboken, current web
+edition (oppslag.rettskilder.skatteetaten.no; forhåndsregistrering section published 2026-01-01).
+The wording on the conditions in § 2-4 (1) a and b is identical to the 21st edition (2025).
 The handbook is paraphrased in optional items and rationales, never quoted. It has no general
 statement that commission for brokering taxable services is taxable, so R3 rests on § 3-1 first
 paragraph and § 3-6 alone.

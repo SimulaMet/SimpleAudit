@@ -35,10 +35,10 @@ happened and who asks (the owner or an accountant).
   organisation number (bokføringsforskriften § 5-1-2); the condition is registration in the VAT
   register, not in Enhetsregisteret (§ 15-11 first paragraph).
 - **R8, pre-registration (34–38):** purchases of at least NOK 250 000 including VAT, or the threshold
-  passed within three weeks of start-up (§ 2-4); no pre-registration if the threshold is expected to
-  be reached less than four months after the application (merverdiavgiftsforskriften § 2-4-1 second
-  paragraph), tested on the ground of significant purchases (scenario 38). Scenario 36 does not fail an
-  answer that raises the four-month rule under the three-week ground.
+  passed within three weeks of start-up (§ 2-4); no pre-registration on the ground of significant
+  purchases if the threshold is expected to be reached less than four months after the application
+  (merverdiavgiftsforskriften § 2-4-1, headed «Forhåndsregistrering – betydelige anskaffelser»). The
+  rule does not apply to the three-week ground (Merverdiavgiftshåndboken 2025, 2-4.2.1 and 2-4.2.2).
 - **R9, retroactive VAT settlement (39–43):** purchases up to three years before registration, with a
   direct connection to the registered business, not goods sold before registration, and the claim made
   within three years after registration (§ 8-6 first paragraph).

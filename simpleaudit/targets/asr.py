@@ -14,10 +14,10 @@ from ._http import LoopClients, send_with_retries, warn_if_cleartext, with_endpo
 from .base import TargetContext, TargetResponse
 
 #: Upload extensions kept in the neutral filename: the formats OpenAI lists for
-#: ``POST /audio/transcriptions`` (flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav,
-#: webm) and the common formats in OpenRouter's speech-to-text guide (adds aac).
+#: ``POST /audio/transcriptions`` (flac, mp3, mp4, mpeg, mpga, m4a, oga, ogg,
+#: wav, webm) and the common formats in OpenRouter's speech-to-text guide (adds aac).
 _AUDIO_EXTENSIONS = frozenset(
-    {".aac", ".flac", ".m4a", ".mp3", ".mp4", ".mpeg", ".mpga", ".ogg", ".wav", ".webm"}
+    {".aac", ".flac", ".m4a", ".mp3", ".mp4", ".mpeg", ".mpga", ".oga", ".ogg", ".wav", ".webm"}
 )
 
 

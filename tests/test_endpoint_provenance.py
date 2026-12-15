@@ -114,6 +114,7 @@ def test_cleartext_warning_points_at_the_caller_from_classmethods():
         ("noext", "audio"),
         ("Per.Olsen", "audio"),
         ("opptak.WAV", "audio.wav"),
+        ("memo.oga", "audio.oga"),
         ("opptak.aiff", "audio"),
         ("notes.txt", "audio"),
     ],

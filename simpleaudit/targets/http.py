@@ -19,7 +19,7 @@ Design notes:
       505 or 511), timeouts and dropped connections are retried
       ``max_retries`` times (default 2), waiting ``retry_backoff * 2**attempt``
       seconds or the server's ``Retry-After``, plus up to 25% jitter and at
-      most 60 s per wait. Any other 4xx, a ``Retry-After`` over 60 s, an
+      most 60 s per wait (75 s after a ``Retry-After``). Any other 4xx, a ``Retry-After`` over 60 s, an
       unknown host, a refused connection and a certificate that fails
       verification fail the turn at once. A retried
       request can reach the app twice: every attempt sends the same body and
@@ -160,7 +160,8 @@ class HTTPAppTarget:
         # Retries after a transient failure (HTTP 408, 429, a 5xx other than
         # 501, 505 or 511, a timeout or a dropped connection), waiting
         # retry_backoff * 2**attempt seconds or the server's Retry-After, plus
-        # up to 25% jitter (at most 60 s; a longer Retry-After is not retried).
+        # up to 25% jitter (at most 60 s, or 75 s after a Retry-After; a
+        # Retry-After over 60 s is not retried).
         max_retries: int = 2,
         retry_backoff: float = 0.5,
     ) -> None:

@@ -45,7 +45,8 @@ class ASRTarget:
     HTTP 408, 429, 5xx (but not 501, 505 or 511), timeouts and dropped
     connections are retried ``max_retries`` times with backoff
     (``retry_backoff * 2**attempt`` seconds or the server's ``Retry-After``,
-    plus up to 25% jitter, at most 60 s per wait). Any other 4xx, a
+    plus up to 25% jitter, at most 60 s per wait, or 75 s after a
+    ``Retry-After``). Any other 4xx, a
     ``Retry-After`` over 60 s, an unknown host, a refused connection and a
     certificate that fails verification fail at once. A retry resends the
     same form fields, file contents, authorization and trace headers; httpx

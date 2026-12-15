@@ -191,6 +191,17 @@ def _connect_error(cause):
     return error
 
 
+def _refused():
+    return ConnectionRefusedError(111, "Connection refused")
+
+
+def _all_attempts_failed(*errors):
+    """The error anyio raises when a host name resolves to several addresses and none connects."""
+    error = OSError("All connection attempts failed")
+    error.__cause__ = ExceptionGroup("multiple connection attempts failed", list(errors))
+    return error
+
+
 @pytest.mark.parametrize(
     "step, attempts, waits",
     [
@@ -200,7 +211,10 @@ def _connect_error(cause):
         (_connect_error(ssl.SSLCertVerificationError(1, "certificate verify failed")), 1, []),
         (_connect_error(socket.gaierror(socket.EAI_AGAIN, "Temporary failure")), 2, [0.625]),
         (httpx.Response(429, headers={"Retry-After": "30"}), 2, [37.5]),
-        (httpx.Response(503, headers={"Retry-After": "58"}), 2, [60.0]),
+        (httpx.Response(503, headers={"Retry-After": "58"}), 2, [72.5]),
+        (httpx.Response(429, headers={"Retry-After": "60"}), 2, [75.0]),
+        (_connect_error(_all_attempts_failed(_refused(), _refused())), 1, []),
+        (_connect_error(_all_attempts_failed(_refused(), TimeoutError("timed out"))), 2, [0.625]),
     ],
     ids=[
         "retry-after-over-60s",
@@ -209,7 +223,10 @@ def _connect_error(cause):
         "bad-certificate",
         "dns-try-again",
         "retry-after-with-jitter",
-        "retry-after-jitter-capped",
+        "retry-after-jitter-past-60s",
+        "retry-after-60s-keeps-its-jitter",
+        "refused-at-every-address",
+        "refused-at-one-address-timeout-at-another",
     ],
 )
 async def test_which_failures_are_retried_and_how_long_each_wait_is(
@@ -225,7 +242,7 @@ async def test_which_failures_are_retried_and_how_long_each_wait_is(
     else:
         assert (await target.send(**kwargs)).content
     assert len(endpoint.requests) == attempts
-    assert sleeps == waits  # never sooner than Retry-After, never over 60 s
+    assert sleeps == waits  # never sooner than Retry-After; backoff never over 60 s
 
 
 @pytest.mark.parametrize("index", [0, 1, 2], ids=["http", "decision", "asr"])

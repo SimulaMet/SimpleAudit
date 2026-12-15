@@ -39,7 +39,7 @@ Design notes:
       retried request can reach the endpoint twice, with the same body and
       headers (including the turn's ``traceparent``). A turn can take up to
       roughly ``(max_retries + 1) * timeout`` plus the waits (each at most
-      60 s), about 17 minutes with the defaults, and longer if the endpoint
+      60 s, or 75 s after a ``Retry-After``), about 17 minutes with the defaults, and longer if the endpoint
       sends its reply slowly: httpx applies ``timeout`` to each phase of a
       request (connecting, sending, each read), not to the whole request.
       ``max_retries=0`` sends each turn once, on a new connection. If you run

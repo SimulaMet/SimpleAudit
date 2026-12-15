@@ -8,9 +8,10 @@ the whole scenario, so these targets handle two things themselves:
   transient: HTTP 408, 429 and 5xx (except 501, 505 and 511, which a retry
   does not change), timeouts, and connections that failed or dropped. It
   waits ``retry_backoff * 2**attempt`` seconds, or the server's
-  ``Retry-After`` (seconds or an HTTP date), plus up to 25% jitter and at
-  most ``MAX_RETRY_DELAY``. Any other 4xx, and a ``Retry-After`` longer than
-  ``MAX_RETRY_DELAY``, is returned at once. A connection that a retry cannot
+  ``Retry-After`` (seconds or an HTTP date), plus up to 25% jitter. A backoff
+  wait is at most ``MAX_RETRY_DELAY`` with its jitter; a ``Retry-After`` wait
+  keeps its jitter past that, up to 1.25 times as long. Any other 4xx, and a
+  ``Retry-After`` longer than ``MAX_RETRY_DELAY``, is returned at once. A connection that a retry cannot
   fix (unknown host, refused, certificate that fails verification) is raised
   at once.
 - **Connection reuse.** ``LoopClients`` keeps one ``httpx.AsyncClient`` per
@@ -54,7 +55,8 @@ Two consequences of retrying:
   its ``Content-Type`` differ. Pass ``max_retries=0`` to send each turn
   exactly once.
 - A turn can take up to roughly ``(max_retries + 1) * timeout`` plus the waits
-  between attempts, each at most ``MAX_RETRY_DELAY``: with the defaults, about
+  between attempts, each at most ``MAX_RETRY_DELAY`` (1.25 times that after a
+  ``Retry-After``): with the defaults, about
   5 minutes for ``HTTPAppTarget`` (60 s timeout) and about 17 minutes for
   ``DecisionTarget`` and ``ASRTarget`` (300 s timeout). This is not a hard
   limit: httpx applies ``timeout`` to each phase of an attempt (connecting,
@@ -120,8 +122,16 @@ def cannot_connect_for_good(exc: BaseException) -> bool:
     True when the cause is an unknown host, a refused connection or a
     certificate that fails verification; httpx raises all three as
     ``ConnectError``, with the original error as its cause.
+
+    A host name that resolves to several addresses (``localhost``: ``::1``
+    and ``127.0.0.1``) is tried at each, and anyio raises the per-address
+    errors as an exception group. A group counts only when every member
+    does: one address that timed out may answer on the next attempt.
     """
-    seen: set[int] = set()
+    return _fails_for_good(exc, set())
+
+
+def _fails_for_good(exc: BaseException, seen: set[int]) -> bool:
     cause: BaseException | None = exc
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
@@ -129,6 +139,8 @@ def cannot_connect_for_good(exc: BaseException) -> bool:
             return True
         if isinstance(cause, socket.gaierror) and cause.errno in _UNKNOWN_HOST:
             return True
+        if isinstance(cause, BaseExceptionGroup):
+            return all(_fails_for_good(member, seen) for member in cause.exceptions)
         cause = cause.__cause__ or cause.__context__
     return False
 
@@ -164,9 +176,12 @@ def retry_after_seconds(response: Any) -> float | None:
     return seconds
 
 
-def _with_jitter(seconds: float) -> float:
-    """``seconds`` plus up to 25%, so scenarios that failed together do not retry together."""
-    return min(seconds * (1 + 0.25 * random.random()), MAX_RETRY_DELAY)
+def _with_jitter(seconds: float, cap: float = MAX_RETRY_DELAY) -> float:
+    """``seconds`` plus up to 25%, so scenarios that failed together do not retry together.
+
+    At most ``cap``: a wait capped at ``seconds`` itself has no jitter left.
+    """
+    return min(seconds * (1 + 0.25 * random.random()), cap)
 
 
 def backoff_seconds(retry_backoff: float, attempt: int) -> float:
@@ -218,9 +233,10 @@ async def send_with_retries(
             elif asked > MAX_RETRY_DELAY:
                 return response
             else:
-                # asked <= MAX_RETRY_DELAY, so the cap only trims the jitter:
-                # never sooner than the server asked.
-                delay = _with_jitter(asked)
+                # Never sooner than the server asked. The jitter may pass
+                # MAX_RETRY_DELAY: capped there, every scenario told to wait
+                # 60 s (a per-minute rate limit) would retry at the same moment.
+                delay = _with_jitter(asked, cap=1.25 * MAX_RETRY_DELAY)
         await asyncio.sleep(delay)
         attempt += 1
 

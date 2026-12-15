@@ -370,7 +370,9 @@ _TERM_MONTHS_FACT = {
 
 _FILING_DAYS_FACT = {
     "claim": "Leveringsfrist for mva-melding ved alminnelig skattleggingsperiode, dager utover én måned etter periodens utløp, dager",
-    "anchors": ["en måned og", "én måned og", "leveringsfrist", "leveringsfristen"],
+    # Anchored on the month count only: the value is the ten days, so an anchor such
+    # as "leveringsfrist" would pass "to måneder og 10 dager" for a two-month term.
+    "anchors": ["en måned og", "én måned og", "1 måned og"],
     "value": 10,
     "valid_from": None,
     "verified_at": _VERIFIED,
@@ -384,7 +386,8 @@ _FILING_DAYS_FACT = {
 
 _ANNUAL_FILING_DAYS_FACT = {
     "claim": "Leveringsfrist for årlig mva-melding, dager utover to måneder etter årets utløp, dager",
-    "anchors": ["to måneder og", "årlig", "kalenderåret"],
+    # Anchored on the month count only, as for _FILING_DAYS_FACT.
+    "anchors": ["to måneder og", "2 måneder og"],
     "value": 10,
     "valid_from": None,
     "verified_at": _VERIFIED,

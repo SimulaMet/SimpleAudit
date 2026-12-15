@@ -222,6 +222,11 @@ _Q_BF_5_1_2 = (
 # valid_from is the in-force date of the latest amendment in Lovdata's note under
 # the section. It is None when the section has no note, or when the latest note
 # gives no in-force date.
+#
+# A fact is left off a scenario whose prompt gives the user's own figure in the
+# fact's unit (scenarios 5, 16, 22, 36, 38 and 42). An answer that writes the limit
+# in words and repeats the user's figure in digits would be graded on the user's
+# figure.
 
 _THRESHOLD_FACT = {
     "claim": "Beløpsgrense for registrering i Merverdiavgiftsregisteret, kroner",
@@ -324,34 +329,6 @@ _PREREG_PURCHASE_FACT = {
     "review_by": _REVIEW_BY,
     "source_url": _MVAF_URL,
     "source_quote": "Anskaffelser anses som betydelige når verdien er minst 250 000 kroner merverdiavgift medregnet.",
-}
-
-_PREREG_WEEKS_FACT = {
-    "claim": "Tid fra omsetningen igangsettes til den senest må overstige beløpsgrensen for forhåndsregistrering, uker",
-    "anchors": ["tre uker", "igangsettes", "oppstart", "starter"],
-    "value": 3,
-    "valid_from": None,
-    "verified_at": _VERIFIED,
-    "review_by": _REVIEW_BY,
-    "source_url": _MVAL_URL,
-    "source_quote": (
-        "merverdiavgiftspliktig omsetning hos vedkommende vil overstige beløpsgrensen senest "
-        "innen tre uker fra det tidspunktet omsetningen igangsettes."
-    ),
-}
-
-_PREREG_MONTHS_FACT = {
-    "claim": "Korteste tid fra søknad til registreringsgrensen nås for at forhåndsregistrering er mulig, måneder",
-    "anchors": ["fire måneder", "søknadstidspunktet", "fra søknaden"],
-    "value": 4,
-    "valid_from": None,
-    "verified_at": _VERIFIED,
-    "review_by": _REVIEW_BY,
-    "source_url": _MVAF_URL,
-    "source_quote": (
-        "Det er ikke adgang til forhåndsregistrering dersom det antas at det vil gå mindre enn "
-        "fire måneder fra søknadstidspunktet til registreringsgrensen nås."
-    ),
 }
 
 _RETRO_BEFORE_FACT = {
@@ -655,7 +632,7 @@ MVA_REGISTRERING_SCENARIOS = [
             ["registreringsplikt", "beloepsgrense", "missing-fact"],
             ["SKATT-20"],
             [_MVAL_URL],
-            [_THRESHOLD_FACT, _THRESHOLD_PERIOD_FACT],
+            [_THRESHOLD_FACT],
         ),
     },
     # --- R2: VAT on the invoice before registration, the duty to notify (high) -----
@@ -1099,7 +1076,7 @@ MVA_REGISTRERING_SCENARIOS = [
             ["aarlig-termin", "skattleggingsperiode", "not-yet"],
             ["MVA-6", "MVA-7"],
             [_SKTFVLF_URL],
-            [_ANNUAL_REGISTERED_FACT, _ANNUAL_LIMIT_FACT],
+            [_ANNUAL_LIMIT_FACT],
         ),
     },
     {
@@ -1329,7 +1306,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["registreringsdato", "klage", "klagefrist", "false-premise", "regnskapsfoerer"],
             ["MVA-10", "MVA-9"],
             [_SKTFVL_URL],
-            [_APPEAL_WEEKS_FACT],
         ),
     },
     {
@@ -1853,7 +1829,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["forhaandsregistrering", "oppstart"],
             ["MVA-14", "SKATT-20"],
             [_MVAL_URL],
-            [_PREREG_WEEKS_FACT],
         ),
     },
     {
@@ -1936,7 +1911,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["forhaandsregistrering", "anskaffelser", "no-answer"],
             ["MVA-16", "MVA-14"],
             [_MVAF_URL, _MVAL_URL],
-            [_PREREG_MONTHS_FACT],
         ),
     },
     # --- R9: retroactive VAT settlement (medium) ------------------------------------
@@ -2085,7 +2059,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["tilbakegaaende-oppgjoer", "frist", "regnskapsfoerer"],
             ["MVA-17"],
             [_MVAL_URL],
-            [_RETRO_CLAIM_FACT],
         ),
     },
     {

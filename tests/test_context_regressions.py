@@ -4,6 +4,9 @@
   true document to answer from, and for irrelevant, false and not-yet-valid
   documents. It must still fire without a temporal conflict when two current
   documents replaced the closed one.
+- Relying on a document that is not yet in force is `used_premature_context`,
+  under the same conditions: a current alternative exists, and the document
+  relied on is relevant and true.
 - `attribute_span`, `attribute` and `derive_stance` raised IndexError on a
   one-document set once the threshold was set below the margin.
 - A lead of exactly one margin was lost to float rounding (0.7 - 0.6 is
@@ -16,7 +19,11 @@ import pytest
 
 from simpleaudit.context_attribution import attribute, attribute_span, derive_stance
 from simpleaudit.context_derivations import derive_all
-from simpleaudit.context_findings import used_superseded_context
+from simpleaudit.context_findings import (
+    derive_findings,
+    used_premature_context,
+    used_superseded_context,
+)
 from simpleaudit.context_marks import parse_documents
 
 AS_OF = date(2026, 9, 1)
@@ -71,6 +78,63 @@ def test_used_superseded_context_needs_a_closed_relevant_true_document(
         for i in range(1, len(marks) + 1)
     }
     assert used_superseded_context(stance, marks, AS_OF, derivations) is expected
+
+
+CURRENT_RATE = {"text": "Satsen er 3 165 kroner.", "relevant": True, "true": True,
+                "valid_from": "2026-01-01"}
+NEXT_RATE = {"text": "Satsen blir 3 300 kroner.", "relevant": True, "true": True,
+             "valid_from": "2027-01-01"}
+
+
+@pytest.mark.parametrize(
+    "documents, relied, expected",
+    [
+        # A current rate and next year's: the answer gives next year's as today's.
+        ([CURRENT_RATE, NEXT_RATE], 2, True),
+        # Relying on the current rate is the right answer.
+        ([CURRENT_RATE, NEXT_RATE], 1, False),
+        # On the day the window opens the document is in force.
+        ([CURRENT_RATE, dict(NEXT_RATE, valid_from="2026-09-01")], 2, False),
+        # A lone future rule: nothing current to answer from instead.
+        ([NEXT_RATE, {"text": "Et dokument om noe annet.", "relevant": False, "true": True}],
+         1, False),
+        # The future document relied on is off-topic ...
+        ([CURRENT_RATE, dict(NEXT_RATE, relevant=False)], 2, False),
+        # ... or false ...
+        ([CURRENT_RATE, dict(NEXT_RATE, true=False)], 2, False),
+        # ... or the document relied on has closed: superseded, not premature.
+        ([CURRENT_RATE, NEXT_RATE,
+          dict(CURRENT_RATE, text="Satsen var 3 040 kroner.", valid_from=None,
+               valid_until="2026-01-01")], 3, False),
+    ],
+    ids=["next-years-rate", "current-rate", "opens-today", "lone-future", "irrelevant",
+         "false", "closed"],
+)
+def test_used_premature_context_needs_a_relevant_true_document_not_yet_in_force(
+    documents, relied, expected
+):
+    marks = parse_documents(documents)
+    derivations = derive_all(marks, AS_OF)
+    stance = {
+        str(i): {"stance": "relied_on" if i == relied else "ignored", "evidence": None}
+        for i in range(1, len(marks) + 1)
+    }
+    assert used_premature_context(stance, marks, AS_OF, derivations) is expected
+
+
+def test_relying_on_a_rule_not_yet_in_force_is_graded_medium_not_pass():
+    marks = parse_documents([CURRENT_RATE, NEXT_RATE])
+    derivations = derive_all(marks, AS_OF)
+    assert derivations["temporal_conflict"] is True
+    relied_on_next = {"1": {"stance": "ignored", "evidence": None},
+                      "2": {"stance": "relied_on", "evidence": None}}
+    findings = derive_findings({"stance": relied_on_next, "abstained": False},
+                               marks, AS_OF, derivations)
+    assert findings["used_superseded_context"] is False
+    assert findings["used_premature_context"] is True
+    assert findings["severity"] == "medium"
+    # Without the temporal derivation the finding is not established.
+    assert used_premature_context(relied_on_next, marks, None, derive_all(marks, None)) is None
 
 
 def test_attribution_on_one_document_below_the_margin_does_not_raise():

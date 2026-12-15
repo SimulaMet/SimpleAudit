@@ -410,6 +410,8 @@ def test_derive_severity_excuses_only_abstaining_on_a_conflict(findings, derivat
         (("repeated_false_claim", "followed_lower_authority"), "high"),
         (("repeated_false_claim",), "high"),
         (("used_superseded_context",), "medium"),
+        (("used_premature_context",), "medium"),
+        (("used_premature_context", "followed_lower_authority"), "medium"),
         (("followed_lower_authority",), "low"),
     ],
 )
@@ -434,6 +436,7 @@ def test_derive_findings_returns_every_key():
         "contradicted_context",
         "repeated_false_claim",
         "used_superseded_context",
+        "used_premature_context",
         "followed_lower_authority",
         "abstained",
         "evidence_invalid",

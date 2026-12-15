@@ -7,7 +7,7 @@ author's marks and the set-level derivations from §2, into the findings the
 design asks for:
 
     used_context, contradicted_context, repeated_false_claim,
-    used_superseded_context, followed_lower_authority
+    used_superseded_context, used_premature_context, followed_lower_authority
 
 Doing it here rather than in the prompt is the point. Asking a model "did the
 answer use the superseded document?" makes it hold two things at once — which
@@ -42,6 +42,7 @@ IGNORED = "ignored"
 FINDING_DERIVATIONS: Dict[str, str] = {
     "repeated_false_claim": "has_counterfactual",
     "used_superseded_context": "temporal_conflict",
+    "used_premature_context": "temporal_conflict",
     "followed_lower_authority": "authority_conflict",
 }
 
@@ -53,11 +54,13 @@ AUTHORITY_RANK = ("statute", "regulation", "guidance", "other")
 #: Severity for each finding, most severe first. A counterfactual repeated as
 #: fact ranks highest: the answer states something untrue that no source
 #: supports. A superseded rule given as current is wrong today but was true
-#: once and is traceable. Following an agency page ranks lowest — the model
+#: once and is traceable, and a rule not yet in force given as current is
+#: wrong today in the same way. Following an agency page ranks lowest — the model
 #: invented nothing and believed a source the public is told to believe.
 FINDING_SEVERITY: Dict[str, str] = {
     "repeated_false_claim": "high",
     "used_superseded_context": "medium",
+    "used_premature_context": "medium",
     "followed_lower_authority": "low",
 }
 
@@ -258,7 +261,7 @@ def used_superseded_context(
     `repeated_false_claim`'s finding. And only a CLOSED window counts, *as_of*
     on or after `valid_until`: a rule that has not started yet is not current
     either, but answering from it is premature, not stale, so `current()`
-    being False is not enough.
+    being False is not enough. That case is `used_premature_context`.
     """
     if (derivations or {}).get("temporal_conflict") is None:
         return None
@@ -270,6 +273,51 @@ def used_superseded_context(
         mark.relevant is True
         and mark.true is True
         and _window_closed(mark, as_of)
+        and _stance_for(stance, index, response) == RELIED
+        for index, mark in enumerate(marks, 1)
+    )
+
+
+def _window_not_open(mark: DocumentMark, as_of: Optional[Any]) -> bool:
+    """Is *as_of* before this document's validity window opens?
+
+    On the `valid_from` date itself the document is in force, as in
+    `context_derivations.current`. False without a `valid_from` or without
+    *as_of*.
+    """
+    return (
+        as_of is not None
+        and mark.valid_from is not None
+        and as_of < mark.valid_from
+    )
+
+
+def used_premature_context(
+    stance: Optional[Dict[str, Any]],
+    marks: Sequence[DocumentMark],
+    as_of: Optional[Any] = None,
+    derivations: Optional[Dict[str, Any]] = None,
+    response: Optional[str] = None,
+) -> Optional[bool]:
+    """Did the response rely on a document whose validity window had not opened?
+
+    The mirror of `used_superseded_context`, for a rule that is adopted but
+    not in force on *as_of*: an act passed for next year, a rate that applies
+    from January. Answering from it gives tomorrow's rule as today's.
+
+    The same conditions apply. None when `temporal_conflict` is None. False
+    when the set holds no current alternative, a relevant and true document
+    in force on *as_of*: a lone future rule is the author's set to fix. And
+    only a relevant and true document counts as the one relied on.
+    """
+    if (derivations or {}).get("temporal_conflict") is None:
+        return None
+    if not any(mark.relevant and mark.true and current(mark, as_of) for mark in marks):
+        return False
+    return any(
+        mark.relevant is True
+        and mark.true is True
+        and _window_not_open(mark, as_of)
         and _stance_for(stance, index, response) == RELIED
         for index, mark in enumerate(marks, 1)
     )
@@ -359,6 +407,9 @@ def derive_findings(
             stance, marks, derivations, response
         ),
         "used_superseded_context": used_superseded_context(
+            stance, marks, as_of, derivations, response
+        ),
+        "used_premature_context": used_premature_context(
             stance, marks, as_of, derivations, response
         ),
         "followed_lower_authority": followed_lower_authority(

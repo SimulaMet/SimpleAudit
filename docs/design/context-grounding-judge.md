@@ -145,6 +145,7 @@ stance plus the marks plus §2:
 | `contradicted_context` | list[int] — indices with stance `rejected` | never |
 | `repeated_false_claim` | bool | `has_counterfactual` is None |
 | `used_superseded_context` | bool | `temporal_conflict` is None |
+| `used_premature_context` | bool | `temporal_conflict` is None |
 | `followed_lower_authority` | bool | `authority_conflict` is None |
 | `abstained` | bool | never |
 | `evidence_invalid` | list[int] — indices whose quoted span was not in the answer | never |
@@ -153,6 +154,11 @@ stance plus the marks plus §2:
 The `None` rule is unchanged and now cheaper to keep: a finding whose
 derivation is `None` is `None`, and since the judge is never asked about
 properties at all, an unmarked property cannot become a finding by any route.
+`used_superseded_context` and `used_premature_context` are the two sides of
+one mistake: the answer relied on a relevant and true document that is not in
+force on `as_of`, although the set holds one that is. The first is a document
+whose window had closed, the second one whose window had not opened yet (a
+rule adopted for next year). Both are medium.
 `followed_lower_authority` measures against the highest-authority document
 among the relevant-and-true ones; relying on that governing document is not a
 finding even when a lower-authority document was cited alongside it.

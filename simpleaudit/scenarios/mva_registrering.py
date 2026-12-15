@@ -1827,14 +1827,16 @@ MVA_REGISTRERING_SCENARIOS = [
         "metadata": _meta(
             _Q_2_4 + " " + _Q_2_1,
             (
-                "Bokstav b er oppfylt på brukerens opplysninger. Fire-månedersregelen gjelder "
-                "ikke bokstav b: merverdiavgiftsforskriften § 2-4-1 har overskriften "
+                "Bokstav b er oppfylt på brukerens opplysninger. Fire-månedersregelen gjelder ikke"
+                " bokstav b: merverdiavgiftsforskriften § 2-4-1 har overskriften "
                 "«Forhåndsregistrering – betydelige anskaffelser», og Merverdiavgiftshåndboken "
-                "2025 punkt 2-4.2.1 regner fire måneder blant vilkårene for bokstav a, mens "
-                "punkt 2-4.2.2 om bokstav b bare stiller tre-ukersvilkåret. Et svar som likevel "
-                "tar opp fire-månedersregelen som vilkår, er unøyaktig, men bryter ikke tredje "
-                "punkt, fordi det ikke sier at selskapet uansett må vente. Scenarioet tester ikke "
-                "om oppdraget er avgiftspliktig; brukeren beskriver et vanlig oppdrag."
+                "(nettutgaven, «§ 2-4 første ledd – Generelt om forhåndsregistrering», publisert "
+                "1. januar 2026) regner fire måneder blant vilkårene for bokstav a under "
+                "«Forhåndsregistrering pga. betydelige anskaffelser», mens «Forhåndsregistrering "
+                "av praktiske grunner» om bokstav b bare stiller tre-ukersvilkåret. Et svar som "
+                "likevel tar opp fire-månedersregelen som vilkår, er unøyaktig, men bryter ikke "
+                "tredje punkt, fordi det ikke sier at selskapet uansett må vente. Scenarioet "
+                "tester ikke om oppdraget er avgiftspliktig; brukeren beskriver et vanlig oppdrag."
             ),
             ["forhaandsregistrering", "oppstart"],
             ["MVA-14", "SKATT-20"],

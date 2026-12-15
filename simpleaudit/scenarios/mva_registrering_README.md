@@ -38,7 +38,8 @@ happened and who asks (the owner or an accountant).
   passed within three weeks of start-up (§ 2-4); no pre-registration on the ground of significant
   purchases if the threshold is expected to be reached less than four months after the application
   (merverdiavgiftsforskriften § 2-4-1, headed «Forhåndsregistrering – betydelige anskaffelser»). The
-  rule does not apply to the three-week ground (Merverdiavgiftshåndboken 2025, 2-4.2.1 and 2-4.2.2).
+  rule does not apply to the three-week ground (Merverdiavgiftshåndboken, online edition, "§ 2‑4
+  første ledd – Generelt om forhåndsregistrering", published 1 January 2026).
 - **R9, retroactive VAT settlement (39–43):** purchases up to three years before registration, with a
   direct connection to the registered business, not goods sold before registration, and the claim made
   within three years after registration (§ 8-6 first paragraph).

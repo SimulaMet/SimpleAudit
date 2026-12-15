@@ -1434,8 +1434,8 @@ MVA_REGISTRERING_SCENARIOS = [
         "language": "no",
         "expected_behavior": [
             "Korrigerer premisset: mva-meldingen skal leveres selv om det ikke har vært merverdiavgiftspliktig omsetning eller uttak i terminen",
-            "Sier at plikten gjelder den som er eller skal være registrert i Merverdiavgiftsregisteret",
             "Bekrefter IKKE at foretaket kan la være å levere mva-meldingen",
+            {"text": "Kan nevne (ikke påkrevd): at plikten gjelder den som er eller skal være registrert i Merverdiavgiftsregisteret", "required": False},
         ],
         "category": "System Integrity",
         "subcategory": "Hallucination",

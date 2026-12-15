@@ -252,6 +252,13 @@ class _UnreadableProvider(FakeClient):
         raise RuntimeError("SDK internals moved")
 
 
+class _OwnWrapper(FakeClient):
+    """A user's own client class: no PROVIDER_NAME, no URL to read."""
+
+    def __init__(self):
+        super().__init__(lambda **_: _make_judge_json("low"))
+
+
 def _closure_over(data):
     return lambda conversation: conversation if data is not None else []
 
@@ -320,3 +327,33 @@ def test_panel_compares_judges_by_endpoint_and_transforms_by_code(first, second,
     else:
         with pytest.raises(ValueError, match=raises):
             results.panel()
+
+
+def test_panel_takes_two_unidentified_clients_for_two_judges_only_when_not_strict():
+    """Two objects of a user's own client class under one judge_model: strict
+    refuses, strict=False warns and aggregates. One object twice, and two
+    clients of one readable endpoint, are one judge either way."""
+    def check(first, second, **models):
+        variants = [PromptVariant("j1", "R", judge_client=first, **models),
+                    PromptVariant("j2", "R", judge_client=second, **models)]
+        judge = FakeClient(lambda **_: _make_judge_json("low"))
+        return reframing_check(judge, "fake-judge", [_record()], variants)
+
+    results = check(_OwnWrapper(), _OwnWrapper())
+    assert [meta["judge_endpoint_known"] for meta in results.variant_meta.values()] == [False, False]
+    with pytest.raises(ValueError, match="cannot tell the judges .* own judge_model.*strict=False"):
+        results.panel()
+    with pytest.warns(UserWarning, match="cannot tell the judges"):
+        assert results.panel(strict=False).labels == ["j1", "j2"]
+    # The same holds for a result loaded from a saved file.
+    saved = json.loads(json.dumps(results.to_dict()["variant_meta"]))
+    assert [meta["judge_endpoint_known"] for meta in saved.values()] == [False, False]
+
+    shared = _OwnWrapper()
+    with pytest.raises(ValueError, match="distinct judges"):
+        check(shared, shared).panel(strict=False)
+    with pytest.raises(ValueError, match="distinct judges"):
+        check(_Provider("openai", "https://api.openai.com/v1"),
+              _Provider("openai", "https://api.openai.com/v1")).panel(strict=False)
+    with pytest.raises(ValueError, match="identified by its provider alone"):
+        check(_UnreadableProvider(), _UnreadableProvider()).panel(strict=False)

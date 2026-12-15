@@ -606,7 +606,7 @@ class ReframingResults:
         ``{scenario_name: {variant_label: [raw_judgment_dict, ...]}}``.
     variant_meta : dict
         ``{variant_label: {judge_model, judge_client_id, judge_endpoint,
-        prompt_sha1, schema_sha1, transform, transform_sha1, postprocess,
+        judge_endpoint_known, prompt_sha1, schema_sha1, transform, transform_sha1, postprocess,
         postprocess_sha1}}`` — what each variant actually varied, so a result
         file is self-describing and ``panel()`` can check its inputs.
         ``transform`` and ``postprocess`` are names for reading;
@@ -814,8 +814,9 @@ class ReframingResults:
         distinct judges. With ``strict=True`` a prompt, schema, transform or
         postprocess mismatch raises; with ``strict=False`` it warns and
         proceeds, for the caller who knows the prompts are equivalent
-        rewordings. ``strict`` does not relax the two-judge requirement:
-        variants that share one judge always raise.
+        rewordings. ``strict`` does not relax the two-judge requirement for
+        judges that can be told apart: variants known to share one judge
+        always raise.
 
         A judge is its model plus the endpoint its client talks to
         (``judge_endpoint`` in ``variant_meta``): two client objects for the
@@ -823,6 +824,13 @@ class ReframingResults:
         endpoint is the client's provider and, where it can be read, its base
         URL or host; a client whose URL cannot be read is known by its
         provider alone, so two such clients for one model count as one judge.
+
+        A client with neither a ``PROVIDER_NAME`` nor a readable URL, such as
+        your own wrapper class, has no endpoint to compare, so it is listed
+        by its class. Two objects of one such class under one ``judge_model``
+        may be one judge or two. Give each variant its own ``judge_model`` to
+        say they are two; otherwise ``strict=True`` raises and
+        ``strict=False`` warns and takes each client object for a judge.
         Transforms and hooks are compared by what they run, not by name (see
         :func:`_callable_sha1`): every lambda is ``<lambda>``, and
         ``apologetic_opener("English")`` and ``apologetic_opener("Norwegian")``
@@ -838,13 +846,31 @@ class ReframingResults:
         judges = {(m.get("judge_model"), m.get("judge_endpoint")) for m in metas}
         if len(judges) < 2:
             ((model, endpoint),) = judges
-            raise ValueError(
-                f"panel() needs at least two distinct judges among {chosen}; these variants share "
-                f"one: judge_model {model!r} at endpoint {endpoint!r}. Give a variant another "
-                "judge_model, or a judge_client for another provider or base URL. A client whose "
-                "base URL could not be read is identified by its provider alone, so two such "
-                "clients of one provider are one judge unless their judge_model differs."
+            # No provider and no URL: the "endpoint" is only the client's
+            # class, so separate client objects may well be separate judges.
+            unknown = (
+                all(m.get("judge_endpoint_known") is False for m in metas)
+                and len({m.get("judge_client_id") for m in metas}) >= 2
             )
+            if unknown:
+                message = (
+                    f"panel() cannot tell the judges of {chosen} apart: they share judge_model "
+                    f"{model!r}, and their clients ({endpoint}) expose neither a PROVIDER_NAME "
+                    "nor a base URL. Give each variant its own judge_model, or pass strict=False "
+                    "to take each client object for a separate judge."
+                )
+                if strict:
+                    raise ValueError(message)
+                warnings.warn(message, stacklevel=2)
+            else:
+                raise ValueError(
+                    f"panel() needs at least two distinct judges among {chosen}; these variants "
+                    f"share one: judge_model {model!r} at endpoint {endpoint!r}. Give a variant "
+                    "another judge_model, or a judge_client for another provider or base URL. A "
+                    "client whose base URL could not be read is identified by its provider alone, "
+                    "so two such clients of one provider are one judge unless their judge_model "
+                    "differs."
+                )
         for key in ("prompt_sha1", "schema_sha1", "transform_sha1", "postprocess_sha1"):
             if len({m.get(key) for m in metas}) > 1:
                 message = (
@@ -933,15 +959,18 @@ def _read_attr_path(obj: Any, path: Sequence[str]) -> Optional[str]:
     return text or None
 
 
-def _judge_endpoint(client: Any) -> str:
-    """Where a judge client sends its calls: its provider and base URL or host.
+def _judge_endpoint(client: Any) -> tuple[str, bool]:
+    """Where a judge client sends its calls, and whether that could be read.
 
-    The URL is read best-effort (see ``_ENDPOINT_PATHS``). A client whose URL
-    cannot be read is keyed by its provider alone, and one exposing neither
-    by its class, so two such clients are one endpoint: ``panel()`` then
-    needs another ``judge_model`` to count them as two judges, rather than
-    taking two objects for two graders. URL credentials are redacted, since
-    ``variant_meta`` is saved with the results.
+    The endpoint is the client's provider and base URL or host. The URL is
+    read best-effort (see ``_ENDPOINT_PATHS``). A client whose URL cannot be
+    read is keyed by its provider alone, so two such clients are one
+    endpoint: ``panel()`` then needs another ``judge_model`` to count them as
+    two judges, rather than taking two objects for two graders. A client
+    exposing neither is listed by its class and the second value is False:
+    a class is not an endpoint, and ``panel(strict=False)`` does not treat
+    it as one. URL credentials are redacted, since ``variant_meta`` is saved
+    with the results.
     """
     provider = _read_attr_path(client, ("PROVIDER_NAME",))
     base_url = None
@@ -956,8 +985,8 @@ def _judge_endpoint(client: Any) -> str:
             break
     if provider is None and base_url is None:
         cls = type(client)
-        return f"{cls.__module__}.{cls.__qualname__}"
-    return " ".join(part for part in (provider, base_url) if part)
+        return f"{cls.__module__}.{cls.__qualname__}", False
+    return " ".join(part for part in (provider, base_url) if part), True
 
 
 _SCALARS = (str, bytes, int, float, complex, bool, type(None))
@@ -1076,10 +1105,12 @@ def _variant_meta(variant: PromptVariant, judge_client: Any, judge_model: str) -
     )
     transform = variant.transform
     postprocess = variant.postprocess
+    endpoint, endpoint_known = _judge_endpoint(client)
     return {
         "judge_model": variant.judge_model or judge_model,
         "judge_client_id": id(client),
-        "judge_endpoint": _judge_endpoint(client),
+        "judge_endpoint": endpoint,
+        "judge_endpoint_known": endpoint_known,
         "prompt_sha1": _sha1(variant.judge_prompt),
         "schema_sha1": _sha1(schema_text),
         "transform": None if transform is None else getattr(transform, "__name__", repr(transform)),

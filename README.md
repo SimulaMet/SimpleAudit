@@ -287,6 +287,8 @@ verdict.majority, verdict.majority_share, verdict.worst, verdict.mean_index_seve
 panel.flagged()                          # scenarios with majority share < 60%: a review queue
 ```
 
+`panel()` tells judges apart by `judge_model` and by the provider and base URL of the client. A client of your own class, with neither a `PROVIDER_NAME` nor a readable base URL, cannot be told apart that way: give each such variant its own `judge_model`, or call `panel(strict=False)`, which warns and takes each client object for a separate judge.
+
 **Judge-only resampling.** Grade each cell `k` times to isolate judge sampling noise from target and auditor noise. The judge call does not set `temperature`, so this measures the provider's default sampling:
 
 ```python

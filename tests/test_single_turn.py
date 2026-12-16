@@ -658,6 +658,7 @@ class TestJudgeSpecIsBuiltPerScenario:
         prompt = call["messages"][0]["content"].lower()
         for name in (
             "used_superseded_context",
+            "used_premature_context",
             "followed_lower_authority",
             "repeated_false_claim",
             "severity",

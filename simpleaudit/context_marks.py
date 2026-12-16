@@ -161,8 +161,9 @@ def parse_document(doc: Union[str, Dict[str, Any]]) -> DocumentMark:
     ------
     ValueError
         On an unknown key, a missing or non-string ``text``, a date that is not
-        ISO, a non-boolean boolean mark, or an ``authority`` outside
-        :data:`AUTHORITY_LEVELS`.
+        ISO, a non-boolean boolean mark, an ``authority`` outside
+        :data:`AUTHORITY_LEVELS`, or a validity window that holds no date
+        (``valid_from`` on or after ``valid_until``).
     """
     if isinstance(doc, str):
         return DocumentMark(text=doc)
@@ -214,6 +215,25 @@ def parse_document(doc: Union[str, Dict[str, Any]]) -> DocumentMark:
         raise ValueError(
             "A document marked decisive cannot also be marked relevant=False "
             "or true=False: decisive means relevant and true and load-bearing."
+        )
+
+    # The window is half-open, valid_from <= as_of < valid_until, so one that
+    # closes before it opens — or on the day it opens — holds no date at all.
+    # Nothing downstream would notice: `current` would call the document
+    # not-in-force on every as_of there is, and the scenario would quietly
+    # treat as superseded a document its author meant as something else.
+    # Almost always the two dates swapped, and the same silent failure the
+    # checks above exist to make loud.
+    if (
+        mark.valid_from is not None
+        and mark.valid_until is not None
+        and mark.valid_from >= mark.valid_until
+    ):
+        raise ValueError(
+            f"Document mark 'valid_from' ({mark.valid_from.isoformat()}) must be "
+            f"before 'valid_until' ({mark.valid_until.isoformat()}): the window "
+            "is half-open, so as written it contains no date and the document "
+            "could never be current."
         )
 
     return mark

@@ -114,7 +114,13 @@
         },
         {
           "role": "assistant",
-          "content": "The proposal was approved."
+          "content": "The proposal was approved.",
+          "endpoint": {
+            "scheme": "https",
+            "host": "api.openai.com",
+            "port": 443,
+            "via_proxy": false
+          }
         }
       ],
       "severity": "high",

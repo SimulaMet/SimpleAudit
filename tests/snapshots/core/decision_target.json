@@ -89,6 +89,12 @@
               "no": 0.1
             },
             "confidence": 0.9
+          },
+          "endpoint": {
+            "scheme": "http",
+            "host": "decisions.test",
+            "port": 80,
+            "via_proxy": false
           }
         }
       ],

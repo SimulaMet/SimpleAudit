@@ -309,8 +309,10 @@ def test_auditor_stores_the_answer_beside_the_reply():
     )
     result = asyncio.run(auditor.run_async([SCENARIO]))[0]
     assert result.severity == "pass"
-    reply = result.conversation[-1]
+    reply = dict(result.conversation[-1])
+    endpoint = reply.pop("endpoint")
     assert reply == {"role": "assistant", "content": "yes: Found guilty", "decision": ANSWER}
+    assert (endpoint["scheme"], endpoint["host"], endpoint["port"]) == ("http", "decisions.test", 80)
     assert result.target_input_tokens == 149
 
 

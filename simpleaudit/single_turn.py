@@ -59,6 +59,7 @@ from .model_auditor import (
     _keep_grading_metadata,
     _link_scenario,
     _safe_texts,
+    _stored_endpoint,
     _stored_file_uri,
     _stored_tool_events,
 )
@@ -538,6 +539,9 @@ class SingleTurnAuditor(ModelAuditor):
                 # records what the agent did, as in ModelAuditor. An empty list
                 # is kept too: it reports a turn without a tool call.
                 reply["tool_events"] = _stored_tool_events(tool_events)
+            endpoint = _stored_endpoint(getattr(target_resp, "raw", None))
+            if endpoint is not None:
+                reply["endpoint"] = endpoint
             conversation.append(reply)
         except Exception as exc:
             error = describe_exception(exc)

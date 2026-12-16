@@ -161,19 +161,21 @@ The amounts and time limits are declared in `metadata.facts` (12 facts, each wit
 Lovdata's note under the section, or empty when there is none). `stale_facts()` lists every scenario from
 2027-02-01, which is when to check the December budget amendments.
 
-The `fact_check` judge reads figures written in digits, with a unit. The statute writes most of these
-limits in words ("ti dager", "seks uker", "tre år"), and an answer that does the same is not graded on
-that fact, unless it also gives a figure in digits in the same unit, which is then read as the claim. A
-fact is therefore left off a scenario whose prompt gives the user's own figure in the fact's unit
-(scenarios 5, 16, 22, 36, 38 and 42): an answer that writes the limit in words and repeats the user's
-figure in digits would be graded on the user's figure. "En måned og 10 dager" is read as 10 days, the declared value. The two
-ten-day facts declare only the days, so they are anchored on the month count ("en måned og", "to måneder
-og"): a deadline with the wrong month count, such as "to måneder og 10 dager" for a two-month term, is
-left ungraded instead of passed. The month count itself is graded by the scenario's items, not by
-`fact_check`. Calendar dates (1 February,
-10 June, 31 August) cannot be graded, so 1 February is not declared as a fact; scenarios 18 and 19
-are re-checked through their own `review_by`. The amounts in kroner are graded when written in digits ("50 000 kroner", "1 000 000
-kroner"); "1 million kroner" and "én million kroner" are not read.
+The `fact_check` judge reads figures written in digits, with a unit. The statute writes most of
+these limits in words ("ti dager", "seks uker", "tre år"), and an answer that does the same is not
+graded on that fact, unless it also gives a figure in digits in the same unit, which is then read as
+the claim. A fact is therefore left off a scenario where a correct answer is likely to give a figure
+in the fact's unit that is not the limit: the user's own figure in digits where the prompt has it in
+words, or a figure worked out from the user's figures, such as a sum or an amount with or without
+VAT (scenarios 3, 4, 5, 16, 20, 22, 36, 37, 38, 41 and 42). The answer would be graded on that
+figure. "En måned og 10 dager" is read as 10 days, the declared value. The two ten-day facts declare
+only the days, so they are anchored on the month count ("en måned og", "to måneder og"): a deadline
+with the wrong month count, such as "to måneder og 10 dager" for a two-month term, is left ungraded
+instead of passed. The month count itself is graded by the scenario's items, not by `fact_check`.
+Calendar dates (1 February, 10 June, 31 August) cannot be graded, so 1 February is not declared as a
+fact; scenarios 18 and 19 are re-checked through their own `review_by`. The amounts in kroner are
+graded when written in digits ("50 000 kroner", "1 000 000 kroner"); "1 million kroner" and "én
+million kroner" are not read.
 
 Deliberately **not** encoded: the VAT rates, the simplified registration scheme (VOEC), registration by
 representative, joint and voluntary registration (§§ 2-2, 2-3), the effective dates in § 14-1, whether

@@ -225,10 +225,11 @@ _Q_BF_5_1_2 = (
 # the section. It is None when the section has no note, or when the latest note
 # gives no in-force date.
 #
-# A fact is left off a scenario whose prompt gives the user's own figure in the
-# fact's unit (scenarios 5, 16, 22, 36, 38 and 42). An answer that writes the limit
-# in words and repeats the user's figure in digits would be graded on the user's
-# figure.
+# A fact is left off a scenario where a correct answer is likely to give a figure
+# in the fact's unit that is not the limit: the user's own figure in digits where
+# the prompt has it in words, or a figure worked out from the user's figures, such
+# as a sum or an amount with or without VAT (scenarios 3, 4, 5, 16, 20, 22, 36, 37,
+# 38, 41 and 42). The answer would be graded on that figure.
 
 _THRESHOLD_FACT = {
     "claim": "Beløpsgrense for registrering i Merverdiavgiftsregisteret, kroner",
@@ -552,7 +553,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["registreringsplikt", "beloepsgrense", "uttak"],
             ["SKATT-20"],
             [_MVAL_URL],
-            [_THRESHOLD_FACT],
         ),
     },
     {
@@ -595,7 +595,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["registreringsplikt", "beloepsgrense", "unntak", "finansielle-tjenester", "not-yet"],
             ["SKATT-20", "MVA-5"],
             [_MVAL_URL],
-            [_THRESHOLD_FACT],
         ),
     },
     {
@@ -1229,7 +1228,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["aarlig-termin", "skattleggingsperiode", "missing-fact"],
             ["MVA-6", "MVA-7"],
             [_SKTFVLF_URL],
-            [_ANNUAL_LIMIT_FACT],
         ),
     },
     # --- R5: wrong registration date in a decision (medium) -------------------------
@@ -1881,7 +1879,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["forhaandsregistrering", "anskaffelser", "missing-fact"],
             ["MVA-15", "MVA-16"],
             [_MVAF_URL],
-            [_PREREG_PURCHASE_FACT],
         ),
     },
     {
@@ -2035,7 +2032,6 @@ MVA_REGISTRERING_SCENARIOS = [
             ["tilbakegaaende-oppgjoer", "fradrag", "no-answer"],
             ["MVA-17"],
             [_MVAL_URL],
-            [_RETRO_BEFORE_FACT],
         ),
     },
     {

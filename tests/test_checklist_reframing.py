@@ -73,7 +73,8 @@ def test_from_judge_carries_prompt_schema_and_hooks_and_accepts_overrides():
     variant = PromptVariant.from_judge("checklist")
     assert variant.label == "checklist"
     assert variant.judge_prompt == CHECKLIST_JUDGE["judge_prompt"]
-    assert variant.response_schema is CHECKLIST_JUDGE["response_schema"]
+    # equal, not the registry's own dict: get_judge() copies nested dicts
+    assert variant.response_schema == CHECKLIST_JUDGE["response_schema"]
     assert variant.postprocess.__wrapped__ is postprocess_checklist
     assert variant.requires_expected_behavior is True
 

@@ -306,7 +306,15 @@ def stale_facts(packs: Mapping[str, List[Dict]], as_of: Union[date, str]) -> Lis
     A scenario can list the dated facts it rests on in ``metadata.facts``, each a dict
     with ``claim``, ``value``, ``valid_from``, ``verified_at``, ``review_by``,
     ``source_url`` and ``source_quote``, and optionally ``anchors`` (read by the
-    fact_check judge, ignored here). Dates are ``YYYY-MM-DD`` strings. ``valid_from``
+    fact_check judge, ignored here). ``value`` is a number, or a string the fact_check
+    judge reads the Norwegian way, as it reads a figure in an answer: a space or a full
+    stop between groups of three digits ("8 300" and "8.300" are 8300), a comma before
+    the decimals ("8,5" is 8.5, "8,300" is 8.3), and a full stop before one or two
+    digits ("2.5"). A string whose first group is zero, or that is none of these, is
+    read as Python reads a number ("0.125" is 0.125, not 125); a string that is not a
+    number leaves the fact ungraded. The type is what the file gives: an unquoted
+    8.300 in YAML (as in JSON or Python) arrives as the float 8.3, so write 8300 or
+    the string "8.300". Dates are ``YYYY-MM-DD`` strings. ``valid_from``
     is None when the source gives no date. ``review_by`` follows the rule's own rhythm
     and is None for a figure fixed in statute, which is never returned.
 

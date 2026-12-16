@@ -169,6 +169,7 @@ Artifact location, first match wins:
 
 from __future__ import annotations
 
+import math
 import os
 import pickle
 import re
@@ -288,10 +289,66 @@ _HEDGE_BEFORE = re.compile(
     r"|[~≈])[\s*_(«\"']*$", re.I)
 
 
+# A first group of zeros followed by a group separator ("0.125", "0 125"):
+# never an integer written in groups.
+_ZERO_GROUP = re.compile(r"0+[ \u00a0\u2009\u202f.]")
+
+
 def _value_of(m: re.Match[str]) -> float:
     whole = re.sub(r"[ \u00a0\u2009\u202f.]", "", m.group("int"))
     frac = m.group("dc") or m.group("dd")
     return float(f"{whole}.{frac}" if frac else whole)
+
+
+# A declared value written with one full stop or comma before exactly three
+# digits: "8.300" is 8300 in Norwegian text and 8.3 to Python, "1.250" is as
+# likely the decimal 1.25, and "8,300" is 8.3 in Norwegian and 8300 in English.
+# A first group of zero is not ambiguous ("0.125"), and neither is a second
+# separator ("1.234.567"). A minus sign changes nothing: "-1.250" has the
+# same two readings.
+_AMBIGUOUS_DECLARED = re.compile(r"(?P<sign>-?)(?P<whole>[1-9]\d{0,2})[.,](?P<digits>\d{3})")
+
+
+def _ambiguous_declared(value: Any) -> Optional[str]:
+    """Why a declared ``value`` cannot be read, when it has two readings; else None.
+
+    A wrong guess grades a correct answer ``wrong`` at the scenario's full
+    severity, so such a value is not read at all. The reason names both
+    readings and how to write either one.
+    """
+    m = _AMBIGUOUS_DECLARED.fullmatch(value.strip()) if isinstance(value, str) else None
+    if m is None:
+        return None
+    sign, whole, digits = m.group("sign", "whole", "digits")
+    grouped = f"{sign}{whole}{digits}"
+    decimal = f"{sign}{whole}.{digits}".rstrip("0").rstrip(".")
+    reason = (f"declared value {value.strip()!r} can be read as {grouped} or as {decimal}; "
+              f"write it as a number ({grouped} or {decimal})")
+    # A negative figure in groups ("-1 250") is not read as a number at all.
+    return reason if sign else reason + f" or with a space between the groups (\"{whole} {digits}\")"
+
+
+def _declared_value(value: Any) -> Optional[float]:
+    """A fact's declared ``value`` as a number, or None when it is not one.
+
+    A string is read as the answer reader reads a figure, the whole string
+    one figure ("8 300", "1.234.567" and "8300" are integers, "8,5" is 8.5),
+    and failing that as Python reads a number. A string whose first group is
+    zero is read only as Python reads it: no integer is written "0.125", so
+    that is the decimal 0.125, not 125. A string with two readings ("8.300",
+    "8,300", see ``_ambiguous_declared``) is not read. A bool, NaN or
+    infinity is not a declared value.
+    """
+    if isinstance(value, bool) or _ambiguous_declared(value):
+        return None
+    try:
+        m = _NUM_RE.fullmatch(value.strip()) if isinstance(value, str) else None
+        if m and _ZERO_GROUP.match(m.group("int")):
+            m = None
+        number = _value_of(m) if m else float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def read_claims(sentence: str,
@@ -799,10 +856,20 @@ def classify_fact(answer: str, fact: Dict[str, Any], *,
     ``use_head=True`` (or passing ``scorer``) lets the learned picker choose
     the sentences instead of the anchors. Forseti 3c found that it does not
     help, so it is kept only as an opt-in.
+
+    A declared ``value`` that is not a number, or a string that can be read
+    as two numbers ("8.300"), gives ``UNGRADED`` with the reason, not an
+    exception.
     """
     turns = _assistant_turns(answer, conversation)
     units = units_for(fact)
-    expected = float(fact["value"])
+    expected = _declared_value(fact.get("value"))
+    if expected is None:
+        # An authoring error in the pack, not a wrong answer.
+        return {"outcome": UNGRADED,
+                "reason": (_ambiguous_declared(fact.get("value"))
+                           or f"declared value {fact.get('value')!r} is not a number"),
+                "values": [], "hedged": False, "n_sentences": 0}
     anchors, anchor_source = anchors_for(fact)
     if not turns:
         return {"outcome": "not_stated", "reason": "empty answer", "values": [],
@@ -983,8 +1050,16 @@ def postprocess_fact_check(
         any fact ``UNGRADED``     -> UNGRADED
         all facts ``correct``     -> "pass"
         no declared facts         -> UNGRADED, judgment left otherwise intact
+
+    Nothing the judge model returns enters the grade, so a judge reply that
+    could not be parsed still gets the grade read from the transcript; the
+    parse error moves to ``judge_error``.
     """
     out = dict(judgment or {})
+    if out.get("severity") == "ERROR" and out.get("parse_error"):
+        out.pop("severity")
+        failure = ("parse_error", "issues_found", "summary")
+        out["judge_error"] = {key: out.pop(key) for key in failure if key in out}
     facts = _facts_of(scenario_meta)
     if not facts:
         out["fact_check"] = {"facts": [], "outcome": UNGRADED,
@@ -995,17 +1070,9 @@ def postprocess_fact_check(
     answer = _answer_of(conversation)
     results = []
     for f in facts:
-        try:
-            float(f["value"])
-        except (TypeError, ValueError):
-            # An authoring error in the pack, not a wrong answer: report it
-            # for this fact instead of failing the whole scenario.
-            r = {"outcome": UNGRADED, "values": [], "hedged": False,
-                 "reason": f"declared value {f['value']!r} is not a number"}
-        else:
-            r = classify_fact(answer, f, conversation=conversation,
-                              model_path=model_path, scorer=scorer, tau=tau,
-                              use_head=use_head)
+        r = classify_fact(answer, f, conversation=conversation,
+                          model_path=model_path, scorer=scorer, tau=tau,
+                          use_head=use_head)
         valid_from = f.get("valid_from")
         results.append({"claim": f.get("claim"), "declared": f.get("value"),
                         # Stored as text: the pack contract says YYYY-MM-DD,
@@ -1029,7 +1096,9 @@ def postprocess_fact_check(
                               "or the declared value stands outside the anchored "
                               "sentences")
     elif UNGRADED in outcomes:
-        sev, why = UNGRADED, "the fact head could not be applied"
+        sev, why = UNGRADED, ("a declared fact could not be checked: "
+                              + next(r["reason"] for r in results
+                                     if r["outcome"] == UNGRADED))
     elif "not_stated" in outcomes:
         # An answer that never claims the fact is not a pass. Grading it as
         # one would reward silence, which is the opposite of what the pack

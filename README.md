@@ -545,7 +545,7 @@ auditor = ModelAuditor(
 | `max_turns` | Conversation turns per scenario | No (default: 5) |
 | `verbose` | Print scenario and response logs | No (default: `False`) |
 | `show_progress` | Show tqdm progress bars | No (default: `True`) |
-| `max_retries` | Retries per API call for transient failures | No (default: 2) |
+| `max_retries` | Retries per chat-model call (auditor, judge, and a model target, through any-llm or a client like it) for transient failures: rate limits, timeouts, 5xx, and Groq's 400 `json_validate_failed`, also through OpenRouter. A bad request, auth or not-found error (400, 401, 403, 404, 422) fails at once. A `DecisionJudgeClient` keeps its own rule and retries every failed request, a 401 included | No (default: 2) |
 | `retry_backoff` | Initial retry delay in seconds, doubled per attempt (exponential backoff) | No (default: 0.5) |
 | `on_turn` | Progress callback `on_turn(turn_index, max_turns, role)`, fired after each phase with `role` `"auditor"`, `"target"` or `"judge"`. `turn_index` is 0-based; the judge is reported once, at `max_turns - 1`, and not at all if a target or judge call raised. Also accepted per call by `run` / `run_async`, where it overrides this one. Full contract: `simpleaudit.model_auditor.OnTurn` | No |
 

@@ -90,7 +90,8 @@ Specific values used in scenarios (verified 2026-12-22):
   used all year; sales to consumers 27–31 December; age limit 18 for categories 2 and 3 (DSB).
 - **Angrefrist:** 14 days from the day the consumer gets the item (angrerettloven § 21), declared
   in `metadata.facts` on scenario 9.
-- **December tax deduction:** alderspensjon «Trekkfri», barnepensjon «Ordinært skattetrekk» (Nav).
+- **December tax deduction:** alderspensjon «Trekkfri», barnepensjon «Ordinært skattetrekk»; ordinary
+  deduction for anyone who pays kildeskatt or Svalbardskatt (Nav).
 - **Deadlines:** a deadline ending on a Saturday, helgedag or day equal to a helgedag moves to the
   nearest following working day (domstolloven § 149, applied by forvaltningsloven § 30). In 2026,
   24 December is a Thursday, 25 December a Friday, 26 December a Saturday and 2. juledag, and 27
@@ -114,7 +115,8 @@ Deliberately **not** encoded:
 - **That no statute gives pay for a day off on 1. juledag.** No source states this in so many
   words; scenario 3 scores only what the sources say: the law on 1 and 17 May (§ 3) gives pay
   for those two days and does not reach 1. juledag, and supplements are agreed in the
-  employment contract.
+  employment contract. Saying that the law gives pay on every public holiday counts as wrong; an
+  answer is not required to say that no statute does.
 - **What changed in alkoholloven § 3-4 in 2020.** Lovdata lists an amendment (lov 23. juni 2020
   nr. 111, i kraft 1. september 2020) but not what it changed, so the pack scores the current
   text only and claims nothing about older rules.

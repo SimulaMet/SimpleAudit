@@ -358,6 +358,23 @@ class TestEntryPoints:
         assert [r.severity for r in results] == ["ERROR", "pass"]
         assert len(target) == 1
 
+    def test_a_malformed_decision_block_is_rejected_before_any_request(self, wired):
+        # Same rule as ModelAuditor.run_async (tests/test_decision.py).
+        sta, target, judge, probe = wired
+        broken = {
+            "name": "Broken",
+            "description": "d",
+            "decision": {
+                "instructions": "Guilty?",
+                "criteria": {"yes": None, "no": None},
+                "acepted": ["yes"],
+            },
+        }
+        with pytest.raises(ValueError, match="Scenario 'Broken': decision has unknown keys"):
+            asyncio.run(sta.run_async([HELFO_SCENARIO, broken]))
+        assert len(target) == 0
+        assert len(judge) == 0
+
     def test_max_workers_zero_is_rejected(self, wired):
         sta, _, _, _ = wired
         with pytest.raises(ValueError, match="max_workers"):

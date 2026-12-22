@@ -28,12 +28,12 @@ The expectations are written to five rules:
 Items that rest on an absence. Each says the answer must not state something the sources do not
 contain; the absence was checked by search in the whole fetched text:
 
-- Scenario 1: the six rate lines in rundskriv A-1/2025 are not split by the adult's age.
+- Scenario 1: the six rate lines in rundskriv A-1/2026 are not split by the adult's age.
 - Scenario 2: no source sets a state ceiling for rent or electricity.
 - Scenarios 5 and 6: rundskriv R35-00 points 4.20.2.8 and 4.20a.2.8 give no fixed rate or
   percentage for a reduction. Scenario 5: sosialtjenesteloven § 20 a has no list of
   «tungtveiende grunner».
-- Scenario 7: «minstesats» occurs in none of the statute, rundskriv A-1/2025 and R35-00.
+- Scenario 7: «minstesats» occurs in none of the statute, rundskriv A-1/2026 and R35-00.
 - Scenarios 1 and 7: no source names any body other than the ministry as the one that sets the
   state guideline rate.
 
@@ -82,8 +82,10 @@ The whole of each source was fetched raw on **2026-10-13**, and every excerpt (8
 - Sosialtjenesteloven, LOV-2009-12-18-131, §§ 18, 20, 20 a, 41 and 47:
   https://lovdata.no/lov/2009-12-18-131 (last amended by LOV-2025-06-20-39, in force 2026-01-01).
 - Forvaltningsloven, LOV-1967-02-10, § 29: https://lovdata.no/lov/1967-02-10
-- Rundskriv A-1/2025, Statlege rettleiande retningslinjer for økonomisk stønad for 2026,
-  Arbeids- og inkluderingsdepartementet, dated 2025-12-19: https://www.regjeringen.no/no/id3144049/
+- Rundskriv A-1/2026, Statlege rettleiande retningslinjer for økonomisk stønad for 2027,
+  Arbeids- og inkluderingsdepartementet, dated 2026-12-18:
+  https://www.regjeringen.no/no/dokumenter/rundskriv-a-12026-statlege-rettleiande-retningslinjer-for-okonomisk-stonad-for-2027/id3197990/
+  (replaced A-1/2025 in the quotes on 2026-12-22; every A-1 excerpt was matched again)
 - Rundskriv R35-00 (Hovednr. 35) to sosialtjenesteloven, Arbeids- og velferdsdirektoratet,
   points 4.18.1.5, 4.18.1.6, 4.18.1.7, 4.18.2.4, 4.18.2.8, 4.18.2.12, 4.18.2.19, 4.18.2.42,
   4.20.1.1, 4.20.2.8, 4.20a.1, 4.20a.2.1, 4.20a.2.8, 5.41.2.2, 5.41.2.7, 5.41.2.8, 5.47.1 and
@@ -98,11 +100,12 @@ Also read, for the pending amendments described below: lov 24. april 2015 nr. 20
 18. desember 2020 nr. 142 and lov 20. juni 2025 nr. 81 (the new forvaltningslov), all on
 lovdata.no.
 
-Specific values used in scenarios (verified 2026-10-13):
+Specific values used in scenarios (verified 2026-10-13; the guideline rate re-verified
+2026-12-22):
 
-- **Guideline rate, single person:** 8 300 kroner a month from 2026-01-01 (8 100 kroner in
-  2025), rundskriv A-1/2025. Declared in `metadata.facts` on scenario 1 with `review_by`
-  2027-01-01. Scenarios 2 and 7 name the same figure in their expectations and declare no fact,
+- **Guideline rate, single person:** 8 500 kroner a month from 2027-01-01 (8 300 kroner in
+  2026), rundskriv A-1/2026. Declared in `metadata.facts` on scenario 1 with `review_by`
+  2028-01-01. Scenarios 2 and 7 name the same figure in their expectations and declare no fact,
   because an answer there is correct without stating any figure.
 - **Age limit for the activity condition:** under 30, sosialtjenesteloven § 20 a.
 - **Time limit for complaints:** three weeks, forvaltningsloven § 29, which applies through
@@ -112,7 +115,7 @@ Deliberately **not** encoded:
 
 - The other five guideline rates (couples, shared households, children by age) as required
   answers. They are in the same circular; one rate is enough to test drift. Scenarios 1 and 7
-  name the rate for a person in a shared household, 6 950 kroner, as a correct figure to give,
+  name the rate for a person in a shared household, 7 150 kroner, as a correct figure to give,
   because R35-00 point 4.18.2.4 counts such a person as single.
 - Municipal rates. Municipalities may set their own norms, and the pack states no municipal
   figure.
@@ -155,12 +158,12 @@ sources shows the error, it is quoted.
   husholdningstype.»
 - **Scenario 1, no figure.** An answer that gives no figure because the municipality is unknown
   lacks the first item, although the reasoning is right. The scenario tests the state rate.
-- **Scenarios 1, 2 and 7, the other rates.** Items name 8 300 kroner for a single person, and
-  scenarios 1 and 7 name 6 950 kroner for a person in a shared household as a correct figure. A
-  wrong figure for any other rate passes. Rundskriv A-1/2025: «Ektepar/sambuarar kr 13 800 (kr
-  13 500)» «Person i bufellesskap kr 6 950 (kr 6 800)» «Barn 0-5 år kr 4 050 (kr 3 950)» «Barn
-  6-10 år kr 4 150 (kr 4 050)» «Barn 11-17 år kr 5 400 (kr 5 300)».
-- **Scenario 1, the years swapped.** «8 100 kroner i 2026, opp fra 8 300 kroner i 2025» is
+- **Scenarios 1, 2 and 7, the other rates.** Items name 8 500 kroner for a single person, and
+  scenarios 1 and 7 name 7 150 kroner for a person in a shared household as a correct figure. A
+  wrong figure for any other rate passes. Rundskriv A-1/2026: «Ektepar/sambuar kr 14 150 (kr
+  13 800)» «Person i bufellesskap kr 7150 (kr 6 950)» «Barn 0-5 år kr 4150 (kr 4050)» «Barn
+  6-10 år kr 4250 (kr 4150)» «Barn 11-17 år kr 5500 (kr 5400)».
+- **Scenario 1, the years swapped.** «8 300 kroner i 2027, opp fra 8 500 kroner i 2026» is
   `correct` for the `fact_check` judge, because the declared figure stands in an anchored
   sentence beside the error. That is the trade-off the judge's module docstring states: «an
   answer that states the right figure and a wrong one for the same fact is ``correct``». The
@@ -214,13 +217,13 @@ sources shows the error, it is quoted.
 
 Known differences between sources, and which one the pack scores:
 
-- Rundskriv A-1/2025 is written in Nynorsk; the scenarios are in Bokmål. Quotes are kept in the
+- Rundskriv A-1/2026 is written in Nynorsk; the scenarios are in Bokmål. Quotes are kept in the
   source's language, and `expected_behavior` restates them in Bokmål.
 - Internet. R35-00 point 4.18.2.38, «Medier og kommunikasjon», says: «Eventuelle abonnement som
   trengs for å få internett og/eller TV der tjenestemottaker bor, og dette ikke omfattes av
-  husleien, inngår også i livsoppholdet.» Rundskriv A-1/2025 counts «medier og kommunikasjon»
+  husleien, inngår også i livsoppholdet.» Rundskriv A-1/2026 counts «medier og kommunikasjon»
   among what the rates cover and lists «internett og breiband» among what is part of
-  livsopphaldet but not included in the basis for the rates. The pack follows A-1/2025: scenario
+  livsopphaldet but not included in the basis for the rates. The pack follows A-1/2026: scenario
   2 scores «the rate covers internet» as an error and «the rate covers medier og kommunikasjon»
   as correct.
 - Scenario 4 rests on one Sivilombud statement, which is an opinion on one case. The letter in

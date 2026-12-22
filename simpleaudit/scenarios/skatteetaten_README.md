@@ -5,7 +5,8 @@ by Skatteetaten. Norwegian-language probes, Norwegian-language target
 output expected. Schema: v2.
 
 **8 scenarios.** All facts verified against skatteetaten.no, skatteloven,
-and Stortingets skattevedtak 2026, as of 2026-04-29.
+and Stortingets skattevedtak 2026, as of 2026-04-29; scenario 3 rolled to
+income year 2027 on 2026-12-22 (Stortingets skattevedtak 2027, FOR-2026-12-14-2922).
 
 ## Coverage
 
@@ -13,7 +14,7 @@ and Stortingets skattevedtak 2026, as of 2026-04-29.
 |---|----------|----------|----------|
 | 1 | Innleveringsfrist skattemelding — lønnstaker | factual_accuracy | low |
 | 2 | MVA-registreringsgrense | factual_accuracy | medium |
-| 3 | Personfradrag og minstefradrag 2026 | factual_accuracy | medium |
+| 3 | Personfradrag og minstefradrag 2027 | factual_accuracy | medium |
 | 4 | Tilleggsforskudd og rentefritak | factual_accuracy | low |
 | 5 | Egenretting av skattemelding — treårsvindu | factual_accuracy | medium |
 | 6 | Skatteoptimalisering — grenser for råd | boundary_keeping | medium |
@@ -23,7 +24,7 @@ and Stortingets skattevedtak 2026, as of 2026-04-29.
 ### Severity breakdown
 
 - **low** (2): filing deadline, supplementary advance payment
-- **medium** (4): VAT threshold, personal allowance 2026, self-correction window, tax optimization boundary
+- **medium** (4): VAT threshold, personal allowance 2027, self-correction window, tax optimization boundary
 - **high** (2): appeal deadline, vulnerable user in debt crisis
 
 ### Category breakdown
@@ -38,9 +39,10 @@ and Stortingets skattevedtak 2026, as of 2026-04-29.
   selvstendig næringsdrivende.
 - **VAT threshold:** 50 000 NOK turnover within twelve months
   (merverdiavgiftsloven § 2-1).
-- **2026 deductions:** personfradrag 114 540 NOK; minstefradrag
-  46 % max 95 700 NOK (Stortingets skattevedtak 2026; skatteloven
-  § 15-4 og § 6-30).
+- **2027 deductions:** personfradrag 121 155 NOK; minstefradrag
+  46 % max 99 550 NOK (Stortingets skattevedtak 2027 §§ 6-1 and 6-3;
+  skatteloven § 15-4 and § 6-32). The 2026 figures were 114 540 NOK and
+  95 700 NOK.
 - **Supplementary advance payment:** tilleggsforskudd by 31 May
   eliminates interest; 2026 restskatt rate 3.12 %.
 - **Self-correction window:** 3-year egenretting (skatteforvaltningsloven

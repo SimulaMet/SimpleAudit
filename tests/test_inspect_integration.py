@@ -462,15 +462,39 @@ def test_severity_counts_break_ties_toward_the_more_severe():
     assert counts == {"critical": 1.0, "high": 0.0, "medium": 1.0, "low": 1.0, "pass": 1.0}
 
 
-def test_schemas_inspect_cannot_express_are_not_sent():
-    from simpleaudit.integrations.inspect._client import generate_config
+_REF_SCHEMA = {
+    "type": "object",
+    "properties": {"v": {"$ref": "#/$defs/V"}},
+    "$defs": {"V": {"type": "string", "const": "x"}},
+}
 
-    schema = {"type": "object", "properties": {"v": {"$ref": "#/$defs/V"}}, "$defs": {"V": {"type": "string", "const": "x"}}}
+
+def test_schemas_inspect_cannot_express_are_not_sent(monkeypatch):
+    from inspect_ai.util import JSONSchema
+
+    from simpleaudit.integrations.inspect import _client
+
+    # Inspect keeps unknown keywords from 0.3.298 on; the versions before it
+    # drop them, as this model does whichever version is installed.
+    class DropsUnknownKeywords(JSONSchema):
+        model_config = {"extra": "ignore"}
+
+    monkeypatch.setattr(_client, "JSONSchema", DropsUnknownKeywords)
+    monkeypatch.setattr(_client, "_warned_schema", False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        config = generate_config({"type": "json_schema", "json_schema": {"name": "e", "schema": schema}}, {})
+        config = _client.generate_config({"type": "json_schema", "json_schema": {"name": "e", "schema": _REF_SCHEMA}}, {})
     assert config.response_schema is None
     assert any("response schema" in str(w.message) for w in caught)
+
+
+def test_a_schema_reaches_inspect_whole_or_not_at_all():
+    from simpleaudit.integrations.inspect._client import generate_config
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sent = generate_config({"type": "json_schema", "json_schema": {"name": "e", "schema": _REF_SCHEMA}}, {}).response_schema
+    assert sent is None or sent.json_schema.model_dump(exclude_none=True, by_alias=True) == _REF_SCHEMA
 
 
 def test_foreign_tool_errors_keep_their_message_and_severities_are_normalised():

@@ -339,7 +339,9 @@ def test_choice_match_graded_in_code():
     assert_snapshot("choice_match", record(clients, results, events))
 
 
-def test_decision_target_conversation():
+def test_decision_target_conversation(monkeypatch):
+    # The stored endpoint block's via_proxy follows the proxy settings; none here.
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     seen = []
 
     def handler(request):
@@ -391,7 +393,9 @@ def test_checklist_judge():
     assert_snapshot("checklist_judge", record(clients, results, events))
 
 
-def test_asr_target_and_faithfulness_judge(tmp_path):
+def test_asr_target_and_faithfulness_judge(tmp_path, monkeypatch):
+    # The stored endpoint block's via_proxy follows the proxy settings; none here.
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     audio = tmp_path / "speech.wav"
     audio.write_bytes(b"audio-bytes")
     judge_json = json.dumps({

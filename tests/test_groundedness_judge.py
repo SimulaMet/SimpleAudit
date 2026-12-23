@@ -91,11 +91,12 @@ DOCS: List[Dict[str, Any]] = [
     },
 ]
 
-#: Strings that must never reach the judge. The three finding names and the
+#: Strings that must never reach the judge. The finding names and the
 #: severity vocabulary: asking for any of them is the conflation this judge
 #: was rewritten to remove.
 FORBIDDEN = (
     "used_superseded_context",
+    "used_premature_context",
     "followed_lower_authority",
     "repeated_false_claim",
     "severity",

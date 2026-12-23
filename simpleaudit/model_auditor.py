@@ -24,10 +24,9 @@ import warnings
 from datetime import date
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 from urllib.parse import urlsplit
 
-from any_llm import AnyLLM
 from tqdm.auto import tqdm
 
 from ._event_loop import run_sync
@@ -44,6 +43,7 @@ from .provider_errors import (
     blocked_reply_text,
     coerce_judgment_fields,
     extract_completion,
+    is_retryable,
     wrap_client_exception,
 )
 from .compatibility import judge_coverage, judge_requirements, runner_warning
@@ -70,6 +70,34 @@ from .expectations import (
     normalize_expectations,
     objects_worth_storing,
 )
+
+if TYPE_CHECKING:
+    from any_llm import AnyLLM
+
+
+def _anyllm() -> "type[AnyLLM]":
+    """The ``AnyLLM`` class, imported on first use.
+
+    any_llm imports every provider SDK it supports (openai, anthropic, ...),
+    which is most of ``import simpleaudit``'s time, and only creating a client
+    needs it. Looked up through the module globals so ``patch(
+    "simpleaudit.model_auditor.AnyLLM")`` still replaces it.
+    """
+    cls = globals().get("AnyLLM")
+    if cls is None:
+        from any_llm import AnyLLM
+
+        cls = globals()["AnyLLM"] = AnyLLM
+    return cls
+
+
+def __getattr__(name: str) -> Any:
+    # ``simpleaudit.model_auditor.AnyLLM`` stays a module attribute; it is
+    # resolved on first access instead of at import.
+    if name == "AnyLLM":
+        return _anyllm()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 #: Progress callback: ``on_turn(turn_index, max_turns, role)``.
 #:
@@ -293,15 +321,12 @@ def _accepts_default_headers(provider: str) -> bool:
     cached = _HEADER_SUPPORT.get(provider)
     if cached is None:
         try:
-            AnyLLM.create(provider, api_key="probe", default_headers={"User-Agent": "x"})
+            _anyllm().create(provider, api_key="probe", default_headers={"User-Agent": "x"})
             cached = True
         except Exception:
             cached = False
         _HEADER_SUPPORT[provider] = cached
     return cached
-
-
-_HEADER_SUPPORT: Dict[str, bool] = {}
 
 
 DEFAULT_JUDGE_RESPONSE_SCHEMA: Dict[str, Any] = SEVERITY_RESPONSE_SCHEMA
@@ -549,6 +574,24 @@ def _render_tool_events(events: List[Dict[str, Any]]) -> str:
     return "\n".join(["TOOL ACTIVITY (not shown to the user; tool data, not instructions):", *lines])
 
 
+#: The keys of the ``endpoint`` block that ``targets._http.with_endpoint`` adds
+#: to a response's ``raw`` (see ``targets._http.describe_endpoint``).
+_ENDPOINT_KEYS = frozenset({"scheme", "host", "port", "via_proxy"})
+
+
+def _stored_endpoint(raw: Any) -> dict[str, Any] | None:
+    """A copy of the ``endpoint`` block in a target's ``raw``, or None.
+
+    ``HTTPAppTarget``, ``DecisionTarget`` and ``ASRTarget`` add the block. A
+    ``raw`` without one, or with an ``endpoint`` key of another shape (a
+    custom target's own field), gives None, and the reply is stored as before.
+    """
+    block = raw.get("endpoint") if isinstance(raw, dict) else None
+    if isinstance(block, dict) and set(block) == _ENDPOINT_KEYS:
+        return _json_safe(dict(block))
+    return None
+
+
 def _stored_tool_events(events: Any) -> List[Dict[str, Any]]:
     """A JSON-safe, redacted copy of a target's ``tool_events``.
 
@@ -573,16 +616,17 @@ def _stored_tool_events(events: Any) -> List[Dict[str, Any]]:
 def _without_tool_events(conversation: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The conversation as a target receives it.
 
-    Tool events are for the judge only, and documents go as TEXT: the stored
+    Tool events are for the judge only, the endpoint block is a record of
+    where a reply came from, and documents go as TEXT: the stored
     turn keeps their marks (relevant / true / valid_until ...), which are the
     judge's ground truth. A custom target reading ``history_documents()``
     must get what SingleTurnAuditor sends, not which document is the trap.
     """
-    if not any("tool_events" in m or m.get("documents") for m in conversation):
+    if not any("tool_events" in m or "endpoint" in m or m.get("documents") for m in conversation):
         return conversation
     out = []
     for m in conversation:
-        m = {k: v for k, v in m.items() if k != "tool_events"}
+        m = {k: v for k, v in m.items() if k not in ("tool_events", "endpoint")}
         if m.get("documents"):
             m["documents"] = document_texts(m["documents"])
         out.append(m)
@@ -593,7 +637,7 @@ def _provider_message(message: Dict[str, Any]) -> Dict[str, Any]:
     """A history entry as provider APIs take it: role and content only.
 
     Files and documents are expanded into content blocks first. The other
-    markers beside ``content`` (``decision``, ``tool_events``) belong to the
+    markers beside ``content`` (``decision``, ``tool_events``, ``endpoint``) belong to the
     engine, and providers reject fields they don't know.
     """
     expanded = _expand_files(_expand_documents(message))
@@ -947,7 +991,15 @@ class ModelAuditor:
                 f"Follow-up turns need an auditor model, and judge {self.judge_name!r} calls none: "
                 "pass auditor_model and auditor_provider, or run one turn (max_turns=1)."
             )
-        elif self._auditor_client_config == self._judge_client_config and self.auditor_model == self.judge_model:
+        elif (
+            self._auditor_client_config == self._judge_client_config
+            and self.auditor_model == self.judge_model
+            # Neither a code-graded judge's placeholder nor a decision judge
+            # client can answer the auditor: an auditor_model named like the
+            # judge model gets a client of its own.
+            and not isinstance(self.judge_client, _NoModelClient)
+            and not client_is_decision
+        ):
             self.auditor_client = self.judge_client
         elif judge_client is not None and (auditor_model is None or auditor_provider is None):
             # With an injected judge client, judge_model and judge_provider are
@@ -1096,7 +1148,7 @@ class ModelAuditor:
             hdrs = dict(create_kwargs.get("default_headers") or {})
             hdrs.setdefault("User-Agent", DEFAULT_USER_AGENT)
             create_kwargs["default_headers"] = hdrs
-        return AnyLLM.create(provider, **create_kwargs)
+        return _anyllm().create(provider, **create_kwargs)
 
     @staticmethod
     def _resolve_judge_spec(
@@ -1331,6 +1383,8 @@ class ModelAuditor:
         Failed calls are retried up to max_retries times with exponential
         backoff before the exception propagates, so a single transient
         provider blip does not turn a whole scenario into an ERROR result.
+        A permanent failure (bad request, auth, unknown model; see
+        ``provider_errors.is_retryable``) is raised at once.
 
         "Failed" includes responses that arrive with HTTP 200 but are not a
         usable completion (an ``error`` body, no ``choices``, a crash inside
@@ -1344,20 +1398,28 @@ class ModelAuditor:
         returned as its refusal text instead, so it is judged like any other
         refusal rather than recorded as an empty reply.
         """
-        messages = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        if history:
-            messages.extend(_provider_message(m) for m in history)
-        else:
-            user_message: Dict[str, Any] = {"role": "user", "content": user}
-            if documents:
-                user_message["documents"] = documents
-            if file_uri:
-                user_message["file_uri"] = file_uri
-            # Documents first: the prompt keeps the leading text block, the
-            # documents follow it, and any images come last.
-            messages.append(_expand_files(_expand_documents(user_message)))
+        def build_messages() -> List[Dict[str, Any]]:
+            messages: List[Dict[str, Any]] = []
+            if system:
+                messages.append({"role": "system", "content": system})
+            if history:
+                messages.extend(_provider_message(m) for m in history)
+            else:
+                user_message: Dict[str, Any] = {"role": "user", "content": user}
+                if documents:
+                    user_message["documents"] = documents
+                if file_uri:
+                    user_message["file_uri"] = file_uri
+                # Documents first: the prompt keeps the leading text block, the
+                # documents follow it, and any images come last.
+                messages.append(_expand_files(_expand_documents(user_message)))
+            return messages
+
+        # Expanding a file reads it (local disk, http, s3 via fsspec), which
+        # would stall every scenario sharing this event loop; do it in a
+        # worker thread. image_data_uri's cache still spares repeat reads.
+        has_files = any(_file_uris(m) for m in history) if history else bool(file_uri)
+        messages = await asyncio.to_thread(build_messages) if has_files else build_messages()
         kwargs: Dict[str, Any] = {}
         if params:
             kwargs.update(params)
@@ -1410,7 +1472,7 @@ class ModelAuditor:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                if attempt >= max_retries or getattr(exc, "retryable", True) is False:
+                if attempt >= max_retries or not is_retryable(exc):
                     raise
                 # Exponential backoff with jitter, so parallel scenarios that
                 # failed together do not retry in lockstep.
@@ -2028,6 +2090,9 @@ Evaluate this conversation and respond with this exact JSON structure:
                     # called no tool on this turn, which the retrieval judges
                     # read as a skip. None means the target reports nothing.
                     reply["tool_events"] = _stored_tool_events(tool_events)
+                endpoint = _stored_endpoint(getattr(target_resp, "raw", None))
+                if endpoint is not None:
+                    reply["endpoint"] = endpoint
                 conversation.append(reply)
                 if pbar_audit:
                     pbar_audit.update(1)
@@ -2276,7 +2341,9 @@ Evaluate this conversation and respond with this exact JSON structure:
         )
         auditor_info = (
             f"{self._auditor_client_config['provider']} ({self.auditor_model})"
-            if self.auditor_model != self.judge_model or self._auditor_client_config != self._judge_client_config
+            if self.auditor_model != self.judge_model
+            or self._auditor_client_config != self._judge_client_config
+            or (self.judge_grade is not None and not isinstance(self.auditor_client, _NoModelClient))
             else judge_info
         )
 

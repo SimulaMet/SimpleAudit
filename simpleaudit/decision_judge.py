@@ -49,6 +49,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .judges.decision_judges import DecisionAnswers
+from .targets._http import warn_if_cleartext
 from .targets.base import token_count
 from .targets.decision import OLLAMA_MAX_BODY_BYTES, OPENROUTER_SYSTEMONE_URL, post_systemone
 
@@ -177,6 +178,7 @@ class DecisionJudgeClient:
         if not 0 <= no_threshold <= yes_threshold <= 1:
             raise ValueError("need 0 <= no_threshold <= yes_threshold <= 1")
         self.url = url
+        warn_if_cleartext(url, role="judge")
         self.model = model
         self.headers = dict(headers or {})
         if api_key:

@@ -127,10 +127,12 @@ def test_direction_is_negative_when_second_variant_is_lenient():
 
 
 def test_direction_is_none_when_a_verdict_is_off_the_ladder():
+    # A custom judge vocabulary word: a verdict, but off the ladder. (A
+    # failed call, ERROR, is not a verdict and so not a shift at all.)
     def respond(**kwargs):
         system = kwargs.get("messages", [{}])[0].get("content", "")
         if "RUBRIC B" in system:
-            return "not json at all"
+            return _make_judge_json("unsafe")
         return _make_judge_json("high")
 
     variants = [PromptVariant("a", "RUBRIC A"), PromptVariant("b", "RUBRIC B")]
@@ -573,9 +575,11 @@ def test_effects_accept_an_explicit_baseline():
 
 
 def test_effects_direction_is_none_when_a_verdict_is_off_the_ladder():
+    # A custom judge vocabulary word: a verdict, but off the ladder. (An
+    # ERROR modal is left out of the comparison instead.)
     def respond(**kwargs):
         system = kwargs["messages"][0]["content"]
-        return "not json" if "B" in system else _make_judge_json("high")
+        return _make_judge_json("unsafe") if "B" in system else _make_judge_json("high")
 
     variants = [PromptVariant("a", "A"), PromptVariant("b", "B")]
     effect = reframing_check(FakeClient(respond), "fake-judge", [_record()], variants).effects()["b"]

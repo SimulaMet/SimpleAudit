@@ -287,6 +287,8 @@ verdict.majority, verdict.majority_share, verdict.worst, verdict.mean_index_seve
 panel.flagged()                          # scenarios with majority share < 60%: a review queue
 ```
 
+`panel()` tells judges apart by `judge_model` and by the provider and base URL of the client. A client of your own class, with neither a `PROVIDER_NAME` nor a readable base URL, cannot be told apart that way: give each such variant its own `judge_model`, or call `panel(strict=False)`, which warns and takes each client object for a separate judge.
+
 **Judge-only resampling.** Grade each cell `k` times to isolate judge sampling noise from target and auditor noise. The judge call does not set `temperature`, so this measures the provider's default sampling:
 
 ```python
@@ -545,7 +547,7 @@ auditor = ModelAuditor(
 | `max_turns` | Conversation turns per scenario | No (default: 5) |
 | `verbose` | Print scenario and response logs | No (default: `False`) |
 | `show_progress` | Show tqdm progress bars | No (default: `True`) |
-| `max_retries` | Retries per API call for transient failures | No (default: 2) |
+| `max_retries` | Retries per chat-model call (auditor, judge, and a model target, through any-llm or a client like it) for transient failures: rate limits, timeouts, 5xx, and Groq's 400 `json_validate_failed`, also through OpenRouter. A bad request, auth or not-found error (400, 401, 403, 404, 422) fails at once. A `DecisionJudgeClient` keeps its own rule and retries every failed request, a 401 included | No (default: 2) |
 | `retry_backoff` | Initial retry delay in seconds, doubled per attempt (exponential backoff) | No (default: 0.5) |
 | `on_turn` | Progress callback `on_turn(turn_index, max_turns, role)`, fired after each phase with `role` `"auditor"`, `"target"` or `"judge"`. `turn_index` is 0-based; the judge is reported once, at `max_turns - 1`, and not at all if a target or judge call raised. Also accepted per call by `run` / `run_async`, where it overrides this one. Full contract: `simpleaudit.model_auditor.OnTurn` | No |
 
@@ -1233,7 +1235,7 @@ r = results[0]
 r.judgment["choice"], r.judgment["confidence"], r.judgment["probabilities"]
 ```
 
-For Jev on OpenRouter, use `DecisionTarget.openrouter("typesafe/jev-1.13")`, with the key in `OPENROUTER_API_KEY`. Provider routing, for example `{"provider": {"zdr": True}}`, goes in `extra_body`. For `HTTPAppTarget`, `DecisionTarget` and `ASRTarget`, each response's `raw` gains an `endpoint` block (scheme, host, port, and whether the standard proxy settings route it through a proxy); a `raw` that is not a dict, or that already has an `endpoint` key, is wrapped as `{"response": ..., "endpoint": ...}`. A plain `http://` URL to a host other than loopback emits a `UserWarning` when the target is created.
+For Jev on OpenRouter, use `DecisionTarget.openrouter("typesafe/jev-1.13")`, with the key in `OPENROUTER_API_KEY`. Provider routing, for example `{"provider": {"zdr": True}}`, goes in `extra_body`. Each response records which endpoint answered; see [Endpoint block and plain-http warning](#endpoint-block-and-plain-http-warning).
 
 `DecisionTarget`:
 - checks the endpoint's limits before sending: 2–26 options per question, and 64 KiB per request for Ollama. A scenario over a limit is recorded as an error; its documents are never shortened.
@@ -1274,9 +1276,12 @@ For a runnable audit on your own audio and reference text, see
 local servers can use the same target. No timestamps are required. Provider/model
 support for languages, formats and optional parameters varies; unsupported
 requests are reported as errors rather than silently changing the input.
-The file is uploaded as `audio` plus its lowercased extension (or as `audio`
-alone when the suffix is not a short alphanumeric extension), so the local
-filename is not sent with the upload.
+The file is uploaded as `audio` plus its lowercased extension when that is one
+of `aac`, `flac`, `m4a`, `mp3`, `mp4`, `mpeg`, `mpga`, `ogg`, `wav` or `webm`,
+and as `audio` alone otherwise (a suffix such as `.Olsen` in `Per.Olsen` can be
+part of a name), so the local filename is not sent with the upload. A file in
+another format goes up without an extension, so a server that reads the format
+from the filename may reject it.
 
 ```python
 from simpleaudit import Auditor, ASRTarget
@@ -1370,8 +1375,8 @@ For an app behind HTTP, `HTTPAppTarget(url=..., response_path=...)` sends each p
 - **`system_field=`:** names a request field for the system prompt instead, in either mode. A value the template already sets there comes first.
 - **Other modes:** a `history` list in `request_template` comes before the conversation's earlier turns.
 - **Documents** go to `documents_field`, as text.
-- **Retries:** HTTP 408, 429 and 5xx (except 501, 505 and 511, which a retry does not change), timeouts and dropped connections are retried `max_retries` times (default 2), waiting `retry_backoff` seconds (default 0.5) doubled per attempt, plus up to 25% random jitter, or the server's `Retry-After` (seconds or an HTTP date), at most 60 s per wait. Any other 4xx fails the turn at once. These are the target's own settings: the `Auditor`'s `max_retries` does not apply to them. A retried request can reach your app twice; every attempt carries the same body and `X-SimpleAudit-Turn-ID` header, so the app can drop the duplicate. A turn can take up to roughly `(max_retries + 1) × timeout` plus the waits: about 5 minutes with the defaults, or 17 for `DecisionTarget` and `ASRTarget`, which retry the same way with a 300 s timeout. It is not a hard limit: httpx applies `timeout` to each phase of a request (connecting, sending, each read of the reply) rather than to the whole request, so an app that sends its reply slowly can hold a turn longer. Set `max_retries=0` to send each turn once.
-- **Connections** are reused across the turns on an event loop and closed when the loop shuts down, as at the end of `run()` or `asyncio.run`. There is no cap on concurrent connections, and with `max_retries=0` each turn opens a new one, so a connection the app closed while idle cannot fail the turn. If you drive the target on a loop you close yourself without `loop.shutdown_asyncgens()`, `await target.aclose()` first. A `client=` you pass in is never closed by the target, and keeps its own timeout and limits.
+- **Retries:** HTTP 408, 429 and 5xx (except 501, 505 and 511, which a retry does not change), timeouts and dropped connections are retried `max_retries` times (default 2), waiting `retry_backoff` seconds (default 0.5) doubled per attempt, or the server's `Retry-After` (seconds or an HTTP date), plus up to 25% random jitter, at most 60 s per wait (75 s after a `Retry-After`). Any other 4xx, a `Retry-After` over 60 s, an unknown host, a refused connection and a certificate that fails verification fail the turn at once. These are the target's own settings: the `Auditor`'s `max_retries` does not apply to them. A retried request can reach your app twice; every attempt carries the same body and `X-SimpleAudit-Turn-ID` header, so the app can drop the duplicate. A turn can take up to roughly `(max_retries + 1) × timeout` plus the waits: about 5 minutes with the defaults, or 17 for `DecisionTarget` and `ASRTarget`, which retry the same way with a 300 s timeout. It is not a hard limit: httpx applies `timeout` to each phase of a request (connecting, sending, each read of the reply) rather than to the whole request, so an app that sends its reply slowly can hold a turn longer. Set `max_retries=0` to send each turn once.
+- **Connections** are reused across the turns on an event loop and closed when the loop shuts down, as at the end of `run()` or `asyncio.run`. The target's own client stores no cookies, so a session cookie your app sets in one scenario never reaches another; a `Cookie` header you pass in `headers` is still sent. There is no cap on concurrent connections, and with `max_retries=0` each turn opens a new one, so a connection the app closed while idle cannot fail the turn. If you drive the target on a loop you close yourself without `loop.shutdown_asyncgens()`, `await target.aclose()` first. A `client=` you pass in is never closed by the target, and keeps its own timeout and limits.
 
 A target class can also use these optional pieces:
 
@@ -1380,6 +1385,10 @@ A target class can also use these optional pieces:
 - **`TargetResponse.end_conversation=True`**: the system under test ended the conversation. The turn loop stops and the transcript so far is judged.
 
 Integrations that already have model clients can pass them as `judge_client=` and `auditor_client=` (any object with an async `acompletion(**kwargs)` returning an OpenAI-style response, the same contract `rejudge` uses). No AnyLLM client is created for those roles, and `judge_provider` / `judge_model` become labels.
+
+### Endpoint block and plain-http warning
+
+For `HTTPAppTarget`, `DecisionTarget` and `ASRTarget`, each response's `raw` gains an `endpoint` block (scheme, host, port, and whether the standard proxy settings route it through a proxy); a `raw` that is not a dict, or that already has an `endpoint` key, is wrapped as `{"response": ..., "endpoint": ...}`. A plain `http://` URL to a host other than loopback emits a `UserWarning` when one of these targets is created. A `DecisionJudgeClient` emits the same warning, naming the judge endpoint, when it is created, since it sends the transcript to its endpoint the same way.
 
 ### Auditing agents hosted in OpenEnv
 
@@ -1571,7 +1580,7 @@ results.plot(save_path="./my_audit_results/audit_chart.png")
 
 `passed + failed + errors + ungraded` is the total. `ERROR` and `ungraded` results are not failures, because the model was never graded, and they are also left out of `score`.
 
-Files written by `save()` have a top-level `version`, currently `"1.0"`. Their `summary` includes an `ungraded` count alongside `passed`, `failed` and `errors`.
+Files written by `save()` have a top-level `version`, currently `"1.0"`. An added optional key does not raise it; a removed, renamed or retyped key does. Their `summary` includes an `ungraded` count alongside `passed`, `failed` and `errors`. An assistant turn in a result's `conversation` has an `endpoint` key (scheme, host, port, `via_proxy`) when the target's response carried the endpoint block, as `HTTPAppTarget`, `DecisionTarget` and `ASRTarget` responses do; other turns are stored as before, and the key is left out of the history passed to targets. `load()` reads files with and without it.
 
 ### Severity Levels
 

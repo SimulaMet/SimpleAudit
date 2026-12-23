@@ -77,10 +77,11 @@ def generate_config(response_format: dict[str, Any] | None, params: dict[str, An
 def _response_schema(spec: dict[str, Any]) -> ResponseSchema | None:
     """The judge's JSON schema for Inspect, or None when Inspect cannot carry it whole.
 
-    Inspect's schema model drops keywords it doesn't define ($defs, $ref,
-    const, ...). Sending such a schema half-converted would constrain the
-    reply wrongly, so it is not sent; SimpleAudit parses the reply as JSON
-    either way.
+    Before 0.3.298, Inspect's schema model drops keywords it doesn't define
+    ($defs, $ref, const, ...). Sending such a schema half-converted would
+    constrain the reply wrongly, so it is not sent; SimpleAudit parses the
+    reply as JSON either way. From 0.3.298 on the keywords are kept and the
+    schema is sent whole.
     """
     global _warned_schema
     converted = JSONSchema.model_validate(spec["schema"])

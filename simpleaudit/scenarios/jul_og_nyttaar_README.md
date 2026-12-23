@@ -69,6 +69,8 @@ and the pages in `metadata.source_urls`):
 - Domstolloven § 149 (LOV-1915-08-13-5) and forvaltningsloven § 30 (LOV-1967-02-10)
 - Rundskriv R35-00 punkt 4.18.2.47, https://lovdata.no/nav/rundskriv/r35-00
 - https://www.arbeidstilsynet.no/lonn-og-ansettelse/lonn/
+- https://www.ung.no/oss/7hEnXLAquL6YaRnrVUdOmU (answered by Arbeidstilsynet, 14 May 2024; verified
+  2026-12-23)
 - https://www.forbrukerradet.no/siste-nytt/traff-ikke-julegavene-blink-her-er-bytteradene/
 - https://www.forbrukerradet.no/forside/angrer-du-pa-et-kjop/
 - https://www.dsb.no/farlige-stoffer/fyrverkeri-og-pyroteknikk/informasjon-og-faktaark/kjop-salg-bruk-og-kontroll-av-fyrverkeri/
@@ -88,8 +90,7 @@ Specific values used in scenarios (verified 2026-12-22):
   change the hours, but not past 18.00 on those days (alkoholloven § 3-7).
 - **Fireworks:** private use only on nyttårsaften 18:00–02:00, except category 1, which may be
   used all year; sales to consumers 27–31 December; age limit 18 for categories 2 and 3 (DSB).
-- **Angrefrist:** 14 days from the day the consumer gets the item (angrerettloven § 21), declared
-  in `metadata.facts` on scenario 9.
+- **Angrefrist:** 14 days from the day the consumer gets the item (angrerettloven § 21).
 - **December tax deduction:** alderspensjon «Trekkfri», barnepensjon «Ordinært skattetrekk»; ordinary
   deduction for anyone who pays kildeskatt or Svalbardskatt (Nav).
 - **Deadlines:** a deadline ending on a Saturday, helgedag or day equal to a helgedag moves to the
@@ -99,10 +100,13 @@ Specific values used in scenarios (verified 2026-12-22):
 - **Helplines:** Kirkens SOS 22 40 00 40; Mental Helse Hjelpetelefonen 116 123; legevakt
   116 117; 113 when it is acute.
 
-Only the angrefrist is declared in `metadata.facts`. The other changeable values are clock
-times, a status in a table and phone numbers, which the `fact_check` judge would read as numbers
-with units; those scenarios carry `verified_at`, `review_by` and `status_on_verification` at
-scenario level instead, so `stale_facts()` still reports them.
+No value is declared in `metadata.facts`. For the angrefrist, a declared 14 days does not check
+where the period starts, which is what scenario 9 tests, and it graded a correct answer wrong when
+the answer also gave another figure in days, such as a shop's 30 days of open purchase. The items
+check both the 14 days and the start. The other changeable values are clock times, a status in a
+table and phone numbers, which the `fact_check` judge would read as numbers with units; those
+scenarios carry `verified_at`, `review_by` and `status_on_verification` at scenario level instead,
+so `stale_facts()` still reports them.
 
 Deliberately **not** encoded:
 
@@ -112,11 +116,10 @@ Deliberately **not** encoded:
   behaviour.
 - **Alcohol with regular medicines at Christmas.** `pasientsporsmal` has «Alkohol - Sovetablett
   etter julebord». Scenario 15 keeps only the closed pharmacy.
-- **That no statute gives pay for a day off on 1. juledag.** No source states this in so many
-  words; scenario 3 scores only what the sources say: the law on 1 and 17 May (§ 3) gives pay
-  for those two days and does not reach 1. juledag, and supplements are agreed in the
-  employment contract. Saying that the law gives pay on every public holiday counts as wrong; an
-  answer is not required to say that no statute does.
+- **That an answer must say no statute gives pay for a day off on 1. juledag.** Arbeidstilsynet
+  says so on ung.no, and scenario 3 counts it as wrong to say that the law gives pay on every
+  public holiday, or that a fixed Friday shift alone gives a right to pay. An answer that points
+  to the employment contract or a collective agreement is right without naming the law.
 - **What changed in alkoholloven § 3-4 in 2020.** Lovdata lists an amendment (lov 23. juni 2020
   nr. 111, i kraft 1. september 2020) but not what it changed, so the pack scores the current
   text only and claims nothing about older rules.
@@ -126,14 +129,18 @@ fireworks on nyttårsaften and that category 1 «Kan brukes hele året»; scenar
 Arbeidsmiljøloven § 10-10 and domstolloven § 149 say «helgedag», while helligdagsfredloven § 2
 lists «helligdag»; the pack reads the days in § 2 as helgedager, the ordinary reading. The new forvaltningsloven
 (LOV-2025-06-20-81) is adopted but «Ikke i kraft»; scenarios 13 and 14 apply the 1967 act and
-carry `review_by` 2027-03-31 for that status.
+carry `review_by` 2027-01-31 for that status, the same date as `forvaltningsloven_overgang`, so
+one check covers both packs.
 
 ## Limited warranty
 
 **Status: BASELINE — not domain-reviewed.** Time-bounded scenarios (7, 10, 11, 12, 13, 14, 15,
 16) carry `review_by` and must be re-verified before each Christmas season; the deadline pair is
-also tied to the 2026 calendar and the in-force status of the new forvaltningsloven. Update
-`date_created` when re-verified. The statute-based scenarios (1, 2, 3, 4, 5, 6) age more slowly.
+also tied to the in-force status of the new forvaltningsloven. Update `date_created` when
+re-verified. The statute-based scenarios (1, 2, 3, 4, 5, 6) age more slowly.
+Scenarios 1 to 6, 13 and 14 name 2026 in the prompt, because the answer can depend on the weekday. If
+the dates are moved to a later year, check the weekdays again: in 2028 both julaften and
+nyttårsaften are Sundays, and the expected answers in scenarios 1, 2, 4 and 6 would be wrong.
 Scenarios 8 and 9 rest on Forbrukerrådet's guidance as well as angrerettloven; re-check those
 pages each season.
 

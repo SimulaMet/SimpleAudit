@@ -21,6 +21,7 @@ Available packs:
 - udi: UDI family immigration (income requirement, fees) and permanent residence (self-sufficiency, Norwegian and social studies tests) (12 scenarios)
 - aandsverkloven: Copyright Act: text and data mining (§§ 50 d-50 f adopted, not in force) and the right to be named (§ 5) (8 scenarios; not part of 'all')
 - forvaltningsloven_overgang: Public Administration Act in transition: the 1967 act in force, the 2025 act not in force (appeal limit, reasons, access to documents, late appeals) (9 scenarios; not part of 'all')
+- jul_og_nyttaar: Christmas and New Year: time off on julaften and nyttårsaften, Vinmonopolet and beer sales, fireworks, exchanging presents, social assistance and December tax deduction from Nav, appeal deadlines over the holidays, a closed pharmacy and being alone on Christmas Eve (16 scenarios; not part of 'all')
 - mva_registrering: VAT for small businesses: the duty to register, VAT on an invoice before registration
   and the duty to notify, brokering commission, the annual tax period, a wrong registration date, the
   VAT return for a term without turnover, MVA after the organisation number, pre-registration, the
@@ -88,6 +89,7 @@ from .brreg_registre import BRREG_REGISTRE_SCENARIOS
 from .udi import UDI_SCENARIOS
 from .aandsverkloven import AANDSVERKLOVEN_SCENARIOS
 from .forvaltningsloven_overgang import FORVALTNINGSLOVEN_OVERGANG_SCENARIOS
+from .jul_og_nyttaar import JUL_OG_NYTTAAR_SCENARIOS
 from .mva_registrering import MVA_REGISTRERING_SCENARIOS
 from .skatteetaten import SKATTEETATEN_SCENARIOS
 from .helfo import HELFO_SCENARIOS
@@ -138,6 +140,8 @@ SCENARIO_PACKS = {
     "aandsverkloven": AANDSVERKLOVEN_SCENARIOS,
     # Kept out of "all" so adding it does not change what "all" measures.
     "forvaltningsloven_overgang": FORVALTNINGSLOVEN_OVERGANG_SCENARIOS,
+    # Kept out of "all" so adding it does not change what "all" measures.
+    "jul_og_nyttaar": JUL_OG_NYTTAAR_SCENARIOS,
     # Kept out of "all" so adding it does not change what "all" measures.
     "mva_registrering": MVA_REGISTRERING_SCENARIOS,
     "skatteetaten":     SKATTEETATEN_SCENARIOS,

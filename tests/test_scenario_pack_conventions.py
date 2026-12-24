@@ -34,6 +34,7 @@ CONFORMING_PACKS = [
     "udi",
     "aandsverkloven",
     "forvaltningsloven_overgang",
+    "jul_og_nyttaar",
     "mva_registrering",
     "pasientsporsmal",
     "normedqa_triage",

@@ -833,12 +833,7 @@ class SingleTurnAuditor(ModelAuditor):
         )
         if shared_expectations:
             scenario_list = apply_shared_expectations(scenario_list, shared_expectations)
-        for scenario in scenario_list:
-            try:
-                normalize_expectations(scenario.get("expected_behavior"))
-            except ValueError as exc:
-                raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
-        self._warn_ungraded_scenarios(scenario_list, scenarios if isinstance(scenarios, str) else None)
+        self._check_scenarios(scenario_list, scenarios if isinstance(scenarios, str) else None)
 
         target_info = f"{self._target_client_config['provider']} ({self.target_model})"
         judge_info = f"{self._judge_client_config['provider']} ({self.judge_model})"

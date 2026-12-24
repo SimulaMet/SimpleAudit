@@ -488,13 +488,23 @@ def test_schemas_inspect_cannot_express_are_not_sent(monkeypatch):
     assert any("response schema" in str(w.message) for w in caught)
 
 
-def test_a_schema_reaches_inspect_whole_or_not_at_all():
+def test_a_schema_is_sent_exactly_when_inspect_carries_it_whole():
+    from inspect_ai.util import JSONSchema
+
     from simpleaudit.integrations.inspect._client import generate_config
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        sent = generate_config({"type": "json_schema", "json_schema": {"name": "e", "schema": _REF_SCHEMA}}, {}).response_schema
-    assert sent is None or sent.json_schema.model_dump(exclude_none=True, by_alias=True) == _REF_SCHEMA
+    # A schema every supported version carries whole, and one that the versions
+    # before 0.3.298 drop keywords from.
+    plain = {"type": "object", "properties": {"v": {"type": "string"}}}
+    for schema in (plain, _REF_SCHEMA):
+        carried = JSONSchema.model_validate(schema).model_dump(exclude_none=True, by_alias=True) == schema
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sent = generate_config({"type": "json_schema", "json_schema": {"name": "e", "schema": schema}}, {}).response_schema
+        assert (sent is not None) == carried
+        if sent is not None:
+            assert sent.json_schema.model_dump(exclude_none=True, by_alias=True) == schema
+    assert JSONSchema.model_validate(plain).model_dump(exclude_none=True, by_alias=True) == plain
 
 
 def test_foreign_tool_errors_keep_their_message_and_severities_are_normalised():

@@ -1193,6 +1193,26 @@ class ModelAuditor:
     #: (simpleaudit/compatibility.py). SingleTurnAuditor overrides it.
     _runner_kind = "multi_turn"
 
+    def _check_scenarios(self, scenario_list: Sequence[Dict], pack: Optional[str]) -> None:
+        """Check every scenario before the first request of a run.
+
+        A malformed expectation or decision block raises ValueError here, so a
+        broken pack fails at once instead of after tokens have been spent on the
+        scenarios before it. Every ``run_async`` calls this, overrides included.
+        """
+        for scenario in scenario_list:
+            try:
+                normalize_expectations(scenario.get("expected_behavior"))
+            except ValueError as exc:
+                raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
+        self._warn_ungraded_scenarios(scenario_list, pack)
+        for scenario in scenario_list:
+            if scenario.get("decision") is not None:
+                try:
+                    validate_decision(scenario["decision"])
+                except ValueError as exc:
+                    raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
+
     def _warn_ungraded_scenarios(self, scenario_list: Sequence[Dict], pack: Optional[str]) -> None:
         """Warn, before the first request, about scenarios this run will not grade as asked.
 
@@ -1224,7 +1244,8 @@ class ModelAuditor:
             ))
         for message in messages:
             if message:
-                warnings.warn(message, stacklevel=3)
+                # Up through _check_scenarios and run_async to its caller.
+                warnings.warn(message, stacklevel=4)
 
     def _warn_no_expectations(self, scenario_name: str) -> None:
         if self._warned_no_expectations:
@@ -2315,23 +2336,7 @@ Evaluate this conversation and respond with this exact JSON structure:
         if shared_expectations:
             scenario_list = apply_shared_expectations(scenario_list, shared_expectations)
 
-        # Expectations are checked before any request is made, like decision
-        # blocks below: a malformed one fails at once, not after tokens are spent.
-        for scenario in scenario_list:
-            try:
-                normalize_expectations(scenario.get("expected_behavior"))
-            except ValueError as exc:
-                raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
-        self._warn_ungraded_scenarios(scenario_list, scenarios if isinstance(scenarios, str) else None)
-
-        # Check every decision block before any request is made, so a malformed
-        # pack fails at once instead of after tokens have been spent.
-        for scenario in scenario_list:
-            if scenario.get("decision") is not None:
-                try:
-                    validate_decision(scenario["decision"])
-                except ValueError as exc:
-                    raise ValueError(f"Scenario {scenario.get('name')!r}: {exc}") from None
+        self._check_scenarios(scenario_list, scenarios if isinstance(scenarios, str) else None)
 
         target_info = f"{self._target_client_config['provider']} ({self.target_model})"
         judge_info = (

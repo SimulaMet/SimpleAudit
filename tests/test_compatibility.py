@@ -476,6 +476,26 @@ def test_single_turn_auditor_warns_about_coverage_and_not_about_its_own_runner()
     assert not _runner_warnings(caught) and not _coverage_warnings(caught)
 
 
+@pytest.mark.parametrize("runner", ["multi_turn", "single_turn"])
+@pytest.mark.parametrize("sync", [False, True])
+def test_the_run_warnings_point_at_the_line_that_started_the_run(runner, sync):
+    judge = _abstention_judge()
+    if runner == "multi_turn":
+        auditor = make_auditor(fixed_target("Nei."), judge, judge_name="binary_abstention")
+    else:
+        auditor = _single_turn(fixed_target("Nei."), judge, judge="binary_abstention")
+
+    async def awaited():
+        await auditor.run_async([_with()], max_turns=1)
+
+    with pytest.warns(UserWarning, match="grades against") as caught:
+        if sync:
+            auditor.run([_with()], max_turns=1)
+        else:
+            asyncio.run(awaited())
+    assert [w.filename for w in caught if "grades against" in str(w.message)] == [__file__]
+
+
 # ---------------------------------------------------------------------------
 # Saved experiments and the generated page
 # ---------------------------------------------------------------------------

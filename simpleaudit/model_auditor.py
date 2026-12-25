@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from tqdm.auto import tqdm
 
-from ._event_loop import run_sync
+from ._event_loop import caller_stacklevel, run_sync
 from .context_marks import document_texts, parse_documents, render_documents
 from .decision import public_decision, render_decision_prompt, validate_decision
 from .judges import get_judge
@@ -1244,8 +1244,7 @@ class ModelAuditor:
             ))
         for message in messages:
             if message:
-                # Up through _check_scenarios and run_async to its caller.
-                warnings.warn(message, stacklevel=4)
+                warnings.warn(message, stacklevel=caller_stacklevel())
 
     def _warn_no_expectations(self, scenario_name: str) -> None:
         if self._warned_no_expectations:

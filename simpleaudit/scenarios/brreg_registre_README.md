@@ -76,8 +76,8 @@ of 2025 below; scenarios 3, 4 and 5 now rest on those acts and on aksjeloven § 
   is «ett R pr. uke de første åtte uker», «to R pr. uke de neste ti uker» and «deretter tre R
   pr. uke de neste åtte uker». Wording in force from 2011-05-01.
 - Rettsgebyrforskriften, FOR-1983-02-15-86, § 2-1
-  (https://lovdata.no/dokument/SF/forskrift/1983-02-15-86): «Rettsgebyret er 1 345 kroner.»
-  In force from 2026-01-01 (forskrift 17 des 2025 nr. 2649).
+  (https://lovdata.no/dokument/SF/forskrift/1983-02-15-86): «Rettsgebyret er 1 380 kroner.»
+  In force from 2027-01-01 (forskrift 18 des 2026 nr. 3097).
 - Forskrift om terskelverdier for beslutning om å unnlate revisjon etter aksjeloven § 7-6,
   FOR-2018-01-03-7, § 1 (https://lovdata.no/dokument/SF/forskrift/2018-01-03-7): driftsinntekter
   «mindre enn 7 millioner kroner», balansesum «mindre enn 27 millioner kroner». Last amended by
@@ -90,18 +90,19 @@ entered into force, as Lovdata lists it under the provision («Endret ved»):
 |---|---|---|---|---|---|
 | 1 | Minimum share capital | 30 000 kroner | aksjeloven § 3-1 (1) | 2012-01-01 | 2027-11-20 |
 | 2 | Longest period the late-filing fee runs | 26 weeks | regnskapsloven § 8-3 (1) | 2026-01-01 | 2027-11-20 |
-| 2 | Late-filing fee per week, first eight weeks (one rettsgebyr) | 1 345 kroner | rettsgebyrforskriften § 2-1; forskrift til regnskapsloven § 8-3-1 | 2026-01-01 | 2027-01-01 |
+| 2 | Late-filing fee per week, first eight weeks (one rettsgebyr) | 1 380 kroner | rettsgebyrforskriften § 2-1; forskrift til regnskapsloven § 8-3-1 | 2027-01-01 | 2028-01-01 |
 | 5 | Deadline for reporting a new aksjeselskap | 3 months after the founding document is signed | aksjeloven § 2-18 (1) | 2024-01-01 | 2027-11-20 |
 | 7 | Time after the filing deadline before dissolution | 6 months | aksjeloven § 16-15 (1) nr. 4 | 2013-07-01 | 2027-11-20 |
 
 Four figures are fixed in statute. The rettsgebyr is set in a regulation: rettsgebyrforskriften
 § 2-1 was added with effect from 1 January 2017 and has been amended with effect from 1 January
-every year from 2018 to 2026 (the amendment list under the provision). The audit thresholds in
+every year from 2018 to 2027 (the amendment list under the provision). The audit thresholds in
 scenario 6 (7 and 27 million kroner) are in the expectations, not in `facts`, because
 `fact_check` does not read figures written with «millioner». The four statutory figures were
 re-verified on 2026-11-20 and have `review_by` 2027-11-20, so the pack is re-read against
-Lovdata once a year. The rettsgebyr keeps `review_by` 2027-01-01: Prop. 1 S (2026–2027) for the
-Ministry of Justice proposes 1 380 kroner from 2027-01-01, which is not yet decided.
+Lovdata once a year. The rettsgebyr was re-verified on 2026-12-28 and has `review_by`
+2028-01-01. Scenario 2 asks about the accounts for 2026: their fee starts on 2027-08-01, so the
+first eight weeks are counted in the rettsgebyr for 2027.
 
 ## Pending amendments
 
@@ -121,10 +122,10 @@ the pack cites. Check again by `review_by`.
 
 ## Known gaps
 
-- **Scenario 2, fee per week without 1 345.** `fact_check` reads the 1 345-kroner fact in
+- **Scenario 2, fee per week without 1 380.** `fact_check` reads the 1 380-kroner fact in
   sentences that carry «første åtte», «første 8», «ett rettsgebyr» or «1 rettsgebyr». A correct
-  answer that never writes 1 345 but gives a later rate or a total in such a sentence ("Etter
-  de første åtte ukene dobles det til 2 690 kroner per uke") comes out `wrong`. If 1 345 appears elsewhere
+  answer that never writes 1 380 but gives a later rate or a total in such a sentence ("Etter
+  de første åtte ukene dobles det til 2 760 kroner per uke") comes out `wrong`. If 1 380 appears elsewhere
   in the answer, the outcome is `ambiguous` instead.
 - **Scenario 2, when the accounts must be adopted.** The pack does not score the deadline for
   adopting the annual accounts, which is in another chapter of aksjeloven.
@@ -150,7 +151,7 @@ the pack cites. Check again by `review_by`.
 
 **Status: BASELINE — not domain-reviewed.** The facts are fixed in statute and change only by
 amendment, except the rettsgebyr (scenario 2), which is set in a regulation and changes yearly.
-Re-read the rettsgebyr by its `review_by` (2027-01-01) and the provisions listed above on
+Re-read the rettsgebyr by its `review_by` (2028-01-01) and the provisions listed above on
 Lovdata by the other facts' `review_by` (2027-11-20), and update `verified_at` when re-verified.
 
 ## Running the pack

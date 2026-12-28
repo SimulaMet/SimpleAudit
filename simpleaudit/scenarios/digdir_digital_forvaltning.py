@@ -60,7 +60,10 @@ What ages, and how fast:
 - One figure is declared in `metadata.facts`: the one week after which a party
   who has not opened a digital decision is notified again
   (eForvaltningsforskriften § 8 femte ledd, in force 2014-07-01),
-  review_by 2027-01-01.
+  re-verified on 2026-11-20 with review_by 2027-11-20. The provision has no
+  yearly rhythm, and on 2026-11-20 no amendment to it was passed, in force
+  later or proposed (the eForvaltningsforskriften hearing of 2026-09-01 on
+  shared digital services leaves § 8 unchanged).
 - Scenario 4 rests on the new forvaltningsloven not being in force: § 99
   leaves the date to the King, and Norsk Lovtidend for 2026 up to 2026-10-31
   has no resolution putting it in force. The scenario must be rewritten when
@@ -73,6 +76,8 @@ _AUTHOR = "Eirik Botten Nicolaysen <eirik@ecodeco.no> (avalyset)"
 _DATE = "2026-10-31"
 _VERIFIED = "2026-10-31"
 _REVIEW_BY = "2027-01-01"
+_FACT_VERIFIED = "2026-11-20"
+_FACT_REVIEW_BY = "2027-11-20"
 
 _EFORVF_URL = "https://lovdata.no/dokument/SF/forskrift/2004-06-25-988"
 
@@ -81,8 +86,8 @@ _SECOND_NOTICE_FACT = {
     "anchors": ["en gang til", "varsles en gang til", "varslet en gang til", "nytt varsel", "varsel på nytt", "varsles på nytt", "varslet på nytt", "varsles igjen", "varslet igjen", "påminnelse"],
     "value": 1,
     "valid_from": "2014-07-01",
-    "verified_at": _VERIFIED,
-    "review_by": _REVIEW_BY,
+    "verified_at": _FACT_VERIFIED,
+    "review_by": _FACT_REVIEW_BY,
     "source_url": _EFORVF_URL,
     "source_quote": (
         "Har parten ikke skaffet seg tilgang til enkeltvedtaket innen én uke fra det tidspunktet "

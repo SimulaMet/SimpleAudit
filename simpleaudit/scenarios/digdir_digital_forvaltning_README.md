@@ -82,7 +82,10 @@ Declared fact (`metadata.facts`):
 
 | Scenario | Fact | Value | Provision | valid_from | review_by |
 |---|---|---|---|---|---|
-| 2 | Time before a party who has not opened a digital decision is notified again | 1 week | eForvaltningsforskriften § 8 (5) | 2014-07-01 | 2027-01-01 |
+| 2 | Time before a party who has not opened a digital decision is notified again | 1 week | eForvaltningsforskriften § 8 (5) | 2014-07-01 | 2027-11-20 |
+
+The fact was re-verified against Lovdata on 2026-11-20. § 8 has no yearly rhythm, so its
+`review_by` is one year after that check.
 
 The other rules have no figure `fact_check` can read (dates, standards, bodies, «én uke» written
 as a word in the source), so they are scored through the expectations only.
@@ -121,7 +124,8 @@ on.
 ## Limited warranty
 
 **Status: BASELINE — not domain-reviewed.** Re-read the provisions listed above on Lovdata, and
-the digitalisation circular on regjeringen.no, by `review_by` (2027-01-01), and at once if the
+the digitalisation circular on regjeringen.no, by 2027-01-01 (the declared fact by its own
+`review_by`, 2027-11-20), and at once if the
 new forvaltningsloven is put into force or a new circular is issued. Update `date_created` and
 `verified_at` when re-verified.
 

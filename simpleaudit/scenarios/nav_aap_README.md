@@ -34,7 +34,8 @@ re-verified 2026-10-07, see below):
 - Maximum duration: 3 years main rule, +2 years in particular cases
 - Income basis: 66% of yrkesinntekt, capped at 6G (819 294 NOK, based on G = 136 549 from 1 May 2026)
 - Minimum: 2.041G from age 25 (278 697 NOK from 1 May 2026); 185 798 NOK, 2/3 of this, under age 25
-- Barnetillegg: **38 NOK per child per day**
+- Barnetillegg: **39 NOK per child per day** from 1 January 2027 (38 NOK in
+  2026), re-verified 2026-12-22 against nav.no/regelendringer-2027
 - Meldekort: every 14 days
 - Næringsetablering: 6 months utviklingsfase + 3 months oppstartsfase,
   næringsfaglig vurdering required
@@ -45,7 +46,7 @@ re-verified 2026-10-07, see below):
 Norwegian welfare regulation changes — yearly rate adjustments (e.g. G is
 revised every May), legislative amendments, and case-law evolution. **The
 correctness of these scenarios is therefore time-bounded.** A scenario whose
-expected_behavior cites "38 NOK per child per day" will need updating when
+expected_behavior cites "39 NOK per child per day" will need updating when
 the rate changes (typically each January). Maintainers using this pack as
 a benchmark should:
 

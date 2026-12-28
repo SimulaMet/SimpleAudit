@@ -79,8 +79,8 @@ What ages, and how fast:
   fee for children) and 2026-04-01 (exemptions for some children); § 17-10 has
   also been amended on other dates than 1 January. The adult amounts 11 900 and
   4 400 kroner date from 2024-01-01. Scenarios 5 to 8 declare the fee in
-  `metadata.facts` with review_by 2027-01-01; re-verify them also whenever
-  § 17-10 is amended.
+  `metadata.facts`, re-verified on 2026-12-28 with review_by 2028-01-01;
+  re-verify them also whenever § 17-10 is amended.
 - One change to § 17-10 is passed and enters into force on 2027-03-15
   (FOR-2024-02-14-257 as amended by FOR-2024-03-13-433). It repeals only the
   au pair fee in § 17-10 first paragraph letter a no. 2, which no scenario
@@ -113,8 +113,8 @@ def _fee_fact(claim, value, valid_from, source_quote):
         "anchors": list(_FEE_ANCHORS),
         "value": value,
         "valid_from": valid_from,
-        "verified_at": "2026-11-11",
-        "review_by": "2027-01-01",
+        "verified_at": "2026-12-28",
+        "review_by": "2028-01-01",
         "source_url": _UTLF_17,
         "source_quote": source_quote,
     }

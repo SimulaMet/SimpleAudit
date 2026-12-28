@@ -112,7 +112,7 @@ FOR-2024-03-13-433). It repeals only the au pair fee, which no scenario uses.
 **Status: BASELINE, not domain-reviewed.** Rate-bearing scenarios are time-bounded: scenarios 1 and 9
 follow G and must be re-verified after 1 May each year (review_by 2027-05-01), and scenarios 2 and 10 name
 the same figures in a NOT item and must be updated with them; scenarios 5 to 8 carry fees that are set by
-regulation and must be re-verified each January and whenever § 17-10 is amended (review_by 2027-01-01;
+regulation and must be re-verified each January and whenever § 17-10 is amended (review_by 2028-01-01;
 the last amendment entered into force on 2026-04-01). The
 remaining scenarios encode structural rules (exceptions, age limits, test levels) that change only by
 amendment. Update `date_created` when re-verified.

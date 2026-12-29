@@ -36,6 +36,7 @@ CONFORMING_PACKS = [
     "forvaltningsloven_overgang",
     "jul_og_nyttaar",
     "mva_registrering",
+    "strom_norgespris",
     "pasientsporsmal",
     "normedqa_triage",
     "retrieval_compliance",

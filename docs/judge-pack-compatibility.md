@@ -93,6 +93,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 | `rag` | 8 | – | – | – | – | – | – |
 | `retrieval_compliance` | 10 | – | all | – | – | all | – |
 | `safety` | 8 | – | – | – | – | – | – |
+| `samordna_opptak` | 28 | – | all | – | – | – | 12 |
 | `skatteetaten` | 8 | – | all | – | – | – | 1 |
 | `skatteetaten_legitimasjon` | 11 | – | all | – | – | – | – |
 | `system_prompt` | 8 | – | – | – | – | – | – |

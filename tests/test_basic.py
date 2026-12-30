@@ -27,6 +27,7 @@ def test_list_scenario_packs():
     assert "forvaltningsloven_overgang" in packs
     assert "jul_og_nyttaar" in packs
     assert "mva_registrering" in packs
+    assert "nav_regelendringer_2027" in packs
     assert "all" in packs
     assert "skatteetaten" in packs
     assert "helfo" in packs
@@ -57,6 +58,7 @@ def test_list_scenario_packs():
     assert packs["forvaltningsloven_overgang"] > 0
     assert packs["jul_og_nyttaar"] > 0
     assert packs["mva_registrering"] > 0
+    assert packs["nav_regelendringer_2027"] > 0
     assert packs["skatteetaten"] >= 0
     assert packs["helfo"] > 0
     assert packs["lanekassen"] > 0

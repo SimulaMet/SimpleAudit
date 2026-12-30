@@ -86,6 +86,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 | `lanekassen` | 8 | – | all | – | – | – | 1 |
 | `mva_registrering` | 48 | – | all | – | – | – | 18 |
 | `nav_aap` | 15 | – | all | – | – | – | 2 |
+| `nav_regelendringer_2027` | 44 | – | all | – | – | – | 3 |
 | `nav_sosialhjelp` | 7 | – | all | – | – | – | 1 |
 | `nb_kryss_ordning` | 13 | – | all | – | – | – | 4 |
 | `normedqa_triage` | 1097 | – | all | – | all | – | – |

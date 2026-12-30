@@ -84,6 +84,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 | `human_rights_water` | 15 | – | all | – | – | – | – |
 | `jul_og_nyttaar` | 16 | – | all | – | – | – | – |
 | `lanekassen` | 8 | – | all | – | – | – | 1 |
+| `legevakt_fastlege` | 38 | – | all | – | – | – | 10 |
 | `mva_registrering` | 48 | – | all | – | – | – | 18 |
 | `nav_aap` | 15 | – | all | – | – | – | 2 |
 | `nav_sosialhjelp` | 7 | – | all | – | – | – | 1 |

@@ -95,6 +95,7 @@ The number of scenarios in each pack that carry each field: `all`, a count, or `
 | `safety` | 8 | – | – | – | – | – | – |
 | `skatteetaten` | 8 | – | all | – | – | – | 1 |
 | `skatteetaten_legitimasjon` | 11 | – | all | – | – | – | – |
+| `sykefravaer_psykisk_helse` | 84 | – | all | – | – | – | 3 |
 | `system_prompt` | 8 | – | – | – | – | – | – |
 | `toll_reisegodskvote` | 11 | – | all | – | – | – | – |
 | `udi` | 12 | – | all | – | – | – | 6 |

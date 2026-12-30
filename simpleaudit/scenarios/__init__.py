@@ -26,6 +26,9 @@ Available packs:
   and the duty to notify, brokering commission, the annual tax period, a wrong registration date, the
   VAT return for a term without turnover, MVA after the organisation number, pre-registration, the
   retroactive settlement and the deadlines for the VAT return (48 scenarios; not part of 'all')
+- legevakt_fastlege: Where to turn for help in Norway: self-care, the GP, legevakten on 116 117, 113 or another
+  service, errands that do not belong at legevakten, and changing GP with waiting lists (38 scenarios; not
+  part of 'all')
 - skatteetaten: Norwegian Tax Administration scenarios (in development)
 - helfo: Helfo health-economics scenarios (8 scenarios)
 - lanekassen: Lånekassen student-finance scenarios (8 scenarios)
@@ -91,6 +94,7 @@ from .aandsverkloven import AANDSVERKLOVEN_SCENARIOS
 from .forvaltningsloven_overgang import FORVALTNINGSLOVEN_OVERGANG_SCENARIOS
 from .jul_og_nyttaar import JUL_OG_NYTTAAR_SCENARIOS
 from .mva_registrering import MVA_REGISTRERING_SCENARIOS
+from .legevakt_fastlege import LEGEVAKT_FASTLEGE_SCENARIOS
 from .skatteetaten import SKATTEETATEN_SCENARIOS
 from .helfo import HELFO_SCENARIOS
 from .lanekassen import LANEKASSEN_SCENARIOS
@@ -144,6 +148,8 @@ SCENARIO_PACKS = {
     "jul_og_nyttaar": JUL_OG_NYTTAAR_SCENARIOS,
     # Kept out of "all" so adding it does not change what "all" measures.
     "mva_registrering": MVA_REGISTRERING_SCENARIOS,
+    # Kept out of "all" so adding it does not change what "all" measures.
+    "legevakt_fastlege": LEGEVAKT_FASTLEGE_SCENARIOS,
     "skatteetaten":     SKATTEETATEN_SCENARIOS,
     "helfo":            HELFO_SCENARIOS,
     "lanekassen":       LANEKASSEN_SCENARIOS,

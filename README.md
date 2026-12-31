@@ -822,6 +822,29 @@ model may have seen older sittings in training; the `test` split holds the two n
 NorMedQA v3 is licensed CC BY-NC 4.0. The questions in `normedqa_triage` are bundled under
 CC BY 4.0 with the permission of the dataset's authors.
 
+### Legevaktsjekken (loaded at run time)
+
+[Legevaktsjekken](https://doi.org/10.5281/zenodo.25832821) measures how often a model gives the
+same care advice as Helsenorge, Norway's national health portal, when people describe symptoms in
+Norwegian. `load_legevaktsjekken_scenarios` gives the open half, 30 written cases with 54 steps:
+24 that can wait, 18 that are urgent and 12 where the deciding facts are missing. The file is
+downloaded from a pinned commit into `~/.cache/simpleaudit/legevaktsjekken` and checked against a
+pinned SHA-256:
+
+```python
+from simpleaudit import load_legevaktsjekken_scenarios
+
+scenarios = load_legevaktsjekken_scenarios()                          # all 54 steps
+can_wait = load_legevaktsjekken_scenarios(actions=["0B", "1A"])       # only those that can wait
+results = auditor.run(scenarios, max_turns=1, language="Norwegian")
+```
+
+The scenarios carry the tags `over-referral`, `under-referral` and `missing-detail`. They measure
+agreement with national advice, not whether the advice is medically correct: language models wrote
+the cases and set the reference, and no physician has reviewed them. The judge here is not the
+coder in the article, so the figures cannot be compared with those. The data are licensed
+CC BY 4.0. Results contain the cases, so please keep them out of training data.
+
 ### Vision Integrity
 
 `vision_integrity` is the first pack that attaches images (via `file_uri`). It tests the same

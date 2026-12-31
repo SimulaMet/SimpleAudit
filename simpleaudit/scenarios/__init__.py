@@ -61,6 +61,9 @@ plain text, so load_healthbench_scenarios() downloads it and builds scenarios at
 
 NorMedQA's full exam set is not a built-in pack either: the file is 10 MB, so
 load_normedqa_scenarios() downloads it and builds scenarios at run time.
+
+Legevaktsjekken's open half is not a built-in pack: its author asks that the cases are kept out of
+training data, so load_legevaktsjekken_scenarios() downloads it and builds scenarios at run time.
 """
 
 import json
@@ -107,6 +110,7 @@ from .retrieval_compliance import RETRIEVAL_COMPLIANCE_SCENARIOS
 from .healthbench_behaviours import HEALTHBENCH_BEHAVIOURS_SCENARIOS
 from .pasientsporsmal import PASIENTSPORSMAL_SCENARIOS
 from .healthbench_loader import load_healthbench_scenarios
+from .legevaktsjekken_loader import load_legevaktsjekken_scenarios
 from .normedqa_loader import load_normedqa_scenarios
 from .normedqa_triage import NORMEDQA_TRIAGE_SCENARIOS
 
@@ -407,6 +411,7 @@ __all__ = [
     "duplicate_scenario_names",
     "stale_facts",
     "load_healthbench_scenarios",
+    "load_legevaktsjekken_scenarios",
     "load_normedqa_scenarios",
     "SCENARIO_PACKS",
     "PACK_REQUIREMENTS",
